@@ -7,6 +7,7 @@ import {
   Search,
   Upload,
 } from 'lucide-react';
+import { apiFetch } from '../lib/apiClient';
 import type { ExcelSheetData, ExcelWorkbookInfo } from '../types';
 
 export const ExcelDatabasePanel: React.FC = () => {
@@ -25,8 +26,8 @@ export const ExcelDatabasePanel: React.FC = () => {
       if (!silent) setLoading(true);
       try {
         const [infoRes, sheetRes] = await Promise.all([
-          fetch('/api/excel/info'),
-          fetch(`/api/excel/sheets/${encodeURIComponent(targetSheet)}`),
+          apiFetch('/api/excel/info'),
+          apiFetch(`/api/excel/sheets/${encodeURIComponent(targetSheet)}`),
         ]);
         if (infoRes.ok) {
           const infoJson = await infoRes.json();
@@ -66,7 +67,7 @@ export const ExcelDatabasePanel: React.FC = () => {
     setErr(null);
     setMsg(null);
     try {
-      const res = await fetch('/api/excel/download');
+      const res = await apiFetch('/api/excel/download');
       if (!res.ok) {
         setErr('Failed to download Excel database.');
         return;
@@ -88,7 +89,7 @@ export const ExcelDatabasePanel: React.FC = () => {
     setErr(null);
     setMsg(null);
     try {
-      const res = await fetch('/api/excel/reload', { method: 'POST' });
+      const res = await apiFetch('/api/excel/reload', { method: 'POST' });
       const data = await res.json();
       if (!res.ok) {
         setErr(data.error || 'Reload from Excel disk failed.');
@@ -118,7 +119,7 @@ export const ExcelDatabasePanel: React.FC = () => {
       }
       const base64Data = btoa(binary);
 
-      const res = await fetch('/api/excel/import', {
+      const res = await apiFetch('/api/excel/import', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ fileName: file.name, base64Data }),

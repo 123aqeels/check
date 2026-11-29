@@ -10,7 +10,7 @@ import { ReportsView } from './components/ReportsView';
 import { RequestFormModal } from './components/RequestFormModal';
 import { RequestsListView } from './components/RequestsListView';
 import { useOnlineStatus } from './hooks/useOnlineStatus';
-import { setSessionToken } from './lib/apiClient';
+import { apiFetch, setSessionToken } from './lib/apiClient';
 import {
   cacheAnalytics,
   cacheRequests,
@@ -67,10 +67,10 @@ export default function App() {
     setLoadingData(true);
     try {
       const [reqRes, anaRes, notifRes, hostRes] = await Promise.all([
-        fetch('/api/requests?limit=200'),
-        fetch('/api/analytics'),
-        fetch('/api/notifications'),
-        fetch('/api/hosts'),
+        apiFetch('/api/requests?limit=200'),
+        apiFetch('/api/analytics'),
+        apiFetch('/api/notifications'),
+        apiFetch('/api/hosts'),
       ]);
 
       if (reqRes.status === 401) {
@@ -109,7 +109,7 @@ export default function App() {
 
   // Verify existing session on mount
   useEffect(() => {
-    fetch('/api/auth/me')
+    apiFetch('/api/auth/me')
       .then(async (res) => {
         if (res.ok) {
           const data = await res.json();
@@ -151,7 +151,7 @@ export default function App() {
 
   const handleLogout = async () => {
     try {
-      await fetch('/api/auth/logout', { method: 'POST' });
+      await apiFetch('/api/auth/logout', { method: 'POST' });
     } catch {
       // ignore offline logout
     }
@@ -170,7 +170,7 @@ export default function App() {
   const handleMarkRead = async (id: number) => {
     setNotifications((prev) => prev.map((n) => (n.id === id ? { ...n, is_read: 1 } : n)));
     try {
-      await fetch(`/api/notifications/${id}/read`, { method: 'POST' });
+      await apiFetch(`/api/notifications/${id}/read`, { method: 'POST' });
     } catch {
       // ignore offline
     }
@@ -179,7 +179,7 @@ export default function App() {
   const handleMarkAllRead = async () => {
     setNotifications((prev) => prev.map((n) => ({ ...n, is_read: 1 })));
     try {
-      await fetch('/api/notifications/read-all', { method: 'POST' });
+      await apiFetch('/api/notifications/read-all', { method: 'POST' });
     } catch {
       // ignore offline
     }

@@ -10,6 +10,7 @@ import {
   X,
   XCircle,
 } from 'lucide-react';
+import { apiFetch } from '../lib/apiClient';
 import { exportRequestsToCSV } from '../lib/exportUtils';
 import type { AttachmentItem, PriorityLevel, User, VisitorRequest, VisitorType, WorkflowStatus } from '../types';
 import { PriorityIndicator, StatusIndicator } from './StatusIndicator';
@@ -80,7 +81,7 @@ export const RequestsListView: React.FC<RequestsListViewProps> = ({
     setFullRequest(selectedRequest);
     setModalError(null);
     let cancelled = false;
-    fetch(`/api/requests/${selectedRequest.id}`)
+    apiFetch(`/api/requests/${selectedRequest.id}`)
       .then(async (res) => {
         if (!res.ok) return;
         const data = await res.json();
@@ -146,7 +147,7 @@ export const RequestsListView: React.FC<RequestsListViewProps> = ({
     if (selectedIds.length === 0) return;
     setActionMsg(null);
     try {
-      const res = await fetch('/api/requests/bulk-action', {
+      const res = await apiFetch('/api/requests/bulk-action', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ ids: selectedIds, action, remarks: `Bulk ${action} by ${user.full_name}` }),
@@ -168,7 +169,7 @@ export const RequestsListView: React.FC<RequestsListViewProps> = ({
     setActionMsg(null);
     setModalError(null);
     try {
-      const res = await fetch(`/api/requests/${reqId}/status`, {
+      const res = await apiFetch(`/api/requests/${reqId}/status`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { AlertTriangle, Save, Send, Upload, X } from 'lucide-react';
+import { apiFetch } from '../lib/apiClient';
 import {
   clearDraftLocal,
   enqueueOfflineAction,
@@ -168,7 +169,7 @@ export const RequestFormModal: React.FC<RequestFormModalProps> = ({
           vehicle: cleanVeh,
           arrival_date: form.arrival_date,
         });
-        const res = await fetch(`/api/check-duplicate?${params.toString()}`);
+        const res = await apiFetch(`/api/check-duplicate?${params.toString()}`);
         if (!res.ok) return;
         const data = await res.json();
         const warnings: string[] = [];
@@ -301,7 +302,7 @@ export const RequestFormModal: React.FC<RequestFormModalProps> = ({
         return;
       }
 
-      const res = await fetch('/api/requests', {
+      const res = await apiFetch('/api/requests', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),

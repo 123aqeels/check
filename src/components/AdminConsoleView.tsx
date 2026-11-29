@@ -8,6 +8,7 @@ import {
   Shield,
   Upload,
 } from 'lucide-react';
+import { apiFetch } from '../lib/apiClient';
 import { ExcelDatabasePanel } from './ExcelDatabasePanel';
 import type {
   AuditLogEntry,
@@ -55,12 +56,12 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({ outbox }) =>
   const loadAll = async () => {
     try {
       const [uRes, rRes, aRes, lRes, cRes, bRes] = await Promise.all([
-        fetch('/api/users'),
-        fetch('/api/roles'),
-        fetch('/api/audit-logs'),
-        fetch('/api/login-history'),
-        fetch('/api/config'),
-        fetch('/api/backup/list'),
+        apiFetch('/api/users'),
+        apiFetch('/api/roles'),
+        apiFetch('/api/audit-logs'),
+        apiFetch('/api/login-history'),
+        apiFetch('/api/config'),
+        apiFetch('/api/backup/list'),
       ]);
       if (uRes.ok) setUsers((await uRes.json()).users);
       if (rRes.ok) setRoles((await rRes.json()).roles);
@@ -81,7 +82,7 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({ outbox }) =>
     e.preventDefault();
     setErr(null);
     setMsg(null);
-    const res = await fetch('/api/users', {
+    const res = await apiFetch('/api/users', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(newUser),
@@ -108,7 +109,7 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({ outbox }) =>
   const handleToggleUser = async (u: User) => {
     setErr(null);
     setMsg(null);
-    const res = await fetch(`/api/users/${u.id}`, {
+    const res = await apiFetch(`/api/users/${u.id}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ is_active: !u.is_active }),
@@ -125,7 +126,7 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({ outbox }) =>
   const handleChangeRole = async (u: User, roleId: number) => {
     setErr(null);
     setMsg(null);
-    const res = await fetch(`/api/users/${u.id}`, {
+    const res = await apiFetch(`/api/users/${u.id}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ role_id: roleId }),
@@ -141,7 +142,7 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({ outbox }) =>
   };
 
   const handleUnlockUser = async (id: number) => {
-    await fetch(`/api/users/${id}/unlock`, { method: 'POST' });
+    await apiFetch(`/api/users/${id}/unlock`, { method: 'POST' });
     setMsg('Account unlocked.');
     void loadAll();
   };
@@ -149,7 +150,7 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({ outbox }) =>
   const handleSaveConfig = async () => {
     setErr(null);
     setMsg(null);
-    const res = await fetch('/api/config', {
+    const res = await apiFetch('/api/config', {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ updates: configs.map((c) => ({ key: c.key, value: c.value })) }),
@@ -159,7 +160,7 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({ outbox }) =>
 
   const handleCreateBackup = async () => {
     setMsg(null);
-    const res = await fetch('/api/backup/create', { method: 'POST' });
+    const res = await apiFetch('/api/backup/create', { method: 'POST' });
     if (res.ok) {
       const data = await res.json();
       setMsg(`Created Excel database backup: ${data.backup.fileName}`);
@@ -170,7 +171,7 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({ outbox }) =>
   const handleDownloadBackup = async (fileName: string) => {
     setErr(null);
     try {
-      const res = await fetch(`/api/backup/download/${encodeURIComponent(fileName)}`);
+      const res = await apiFetch(`/api/backup/download/${encodeURIComponent(fileName)}`);
       if (!res.ok) {
         setErr('Failed to download backup file.');
         return;
@@ -188,7 +189,7 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({ outbox }) =>
   };
 
   const handleExportJsonBackup = async () => {
-    const res = await fetch('/api/backup/export-json');
+    const res = await apiFetch('/api/backup/export-json');
     if (!res.ok) return;
     const data = await res.json();
     const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
@@ -208,7 +209,7 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({ outbox }) =>
     try {
       const text = await file.text();
       const parsed = JSON.parse(text);
-      const res = await fetch('/api/backup/restore-json', {
+      const res = await apiFetch('/api/backup/restore-json', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(parsed),

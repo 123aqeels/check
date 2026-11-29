@@ -11,6 +11,7 @@ import {
   ShieldCheck,
   Upload,
 } from 'lucide-react';
+import { apiFetch } from '../lib/apiClient';
 import { fileToDataUrl, isCnicExpired } from '../lib/validation';
 import type { VisitorRequest } from '../types';
 import { StatusIndicator } from './StatusIndicator';
@@ -171,7 +172,7 @@ export const GateCheckInView: React.FC<GateCheckInViewProps> = ({
 
     const sigData = sigCanvasRef.current?.toDataURL('image/png') || '';
 
-    const res = await fetch(`/api/checkin/${activeReq.id}`, {
+    const res = await apiFetch(`/api/checkin/${activeReq.id}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -196,7 +197,7 @@ export const GateCheckInView: React.FC<GateCheckInViewProps> = ({
     if (!activeReq) return;
     setErrorMsg(null);
     setStatusMsg(null);
-    const res = await fetch(`/api/checkout/${activeReq.id}`, {
+    const res = await apiFetch(`/api/checkout/${activeReq.id}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -217,7 +218,7 @@ export const GateCheckInView: React.FC<GateCheckInViewProps> = ({
   const handlePrintPass = async () => {
     if (!activeReq) return;
     setShowPrintBadge(true);
-    await fetch(`/api/checkin/${activeReq.id}/print`, { method: 'POST' });
+    await apiFetch(`/api/checkin/${activeReq.id}/print`, { method: 'POST' });
     setTimeout(() => window.print(), 250);
   };
 

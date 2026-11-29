@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { Eye, EyeOff, Lock, Mail, Phone, ShieldPlus, User, UserCheck } from 'lucide-react';
+import { apiFetch } from '../lib/apiClient';
 
 interface SignupFormProps {
   onSignupSuccess: (username: string, roleName: string) => void;
@@ -60,7 +61,7 @@ export const SignupForm: React.FC<SignupFormProps> = ({ onSignupSuccess, onSwitc
 
     setLoading(true);
     try {
-      const res = await fetch('/api/auth/signup', {
+      const res = await apiFetch('/api/auth/signup', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

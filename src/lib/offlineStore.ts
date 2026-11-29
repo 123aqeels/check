@@ -1,4 +1,5 @@
 import type { AnalyticsData, VisitorRequest } from '../types';
+import { apiFetch } from './apiClient';
 
 const DRAFT_STORAGE_KEY = 'hpsl_request_draft_v1';
 const CACHE_REQUESTS_KEY = 'hpsl_cached_requests_v1';
@@ -102,7 +103,7 @@ export async function syncOfflineQueue(): Promise<{ syncedCount: number; remaini
   for (const item of queue) {
     try {
       if (item.type === 'CREATE_REQUEST') {
-        const res = await fetch('/api/requests', {
+        const res = await apiFetch('/api/requests', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ ...item.payload, client_offline_id: item.offlineId }),
@@ -113,7 +114,7 @@ export async function syncOfflineQueue(): Promise<{ syncedCount: number; remaini
           remaining.push(item);
         }
       } else if (item.type === 'HOST_CONFIRM') {
-        const res = await fetch(`/api/checkin/${item.payload.requestId}/host-confirm`, {
+        const res = await apiFetch(`/api/checkin/${item.payload.requestId}/host-confirm`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({

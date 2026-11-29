@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Eye, EyeOff, Lock, Shield, UserCheck } from 'lucide-react';
 import type { User } from '../types';
-import { setSessionToken } from '../lib/apiClient';
+import { apiFetch, setSessionToken } from '../lib/apiClient';
 import { SignupForm } from './SignupForm';
 
 interface LoginViewProps {
@@ -44,7 +44,7 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess, theme, onT
     setError(null);
     setLoading(true);
     try {
-      const res = await fetch('/api/auth/login', {
+      const res = await apiFetch('/api/auth/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ username, password }),

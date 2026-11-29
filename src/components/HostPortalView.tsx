@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { CheckCircle2, LogOut, UserCheck } from 'lucide-react';
 import { enqueueOfflineAction } from '../lib/offlineStore';
+import { apiFetch } from '../lib/apiClient';
 import type { User, VisitorRequest } from '../types';
 import { StatusIndicator } from './StatusIndicator';
 
@@ -39,7 +40,7 @@ export const HostPortalView: React.FC<HostPortalViewProps> = ({
       return;
     }
 
-    const res = await fetch(`/api/checkin/${reqId}/host-confirm`, {
+    const res = await apiFetch(`/api/checkin/${reqId}/host-confirm`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ type: confirmType, host_remarks: hostRemarks }),

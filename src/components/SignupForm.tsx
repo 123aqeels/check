@@ -74,14 +74,20 @@ export const SignupForm: React.FC<SignupFormProps> = ({ onSignupSuccess, onSwitc
           password,
         }),
       });
-      const data = await res.json();
+      const rawText = await res.text();
+      let data: { error?: string; username?: string; role_name?: string } = {};
+      try {
+        data = rawText ? JSON.parse(rawText) : {};
+      } catch {
+        data = {};
+      }
       if (!res.ok) {
-        setError(data.error || 'Could not complete account registration.');
+        setError(data.error || `Registration error (HTTP ${res.status}).`);
       } else {
         onSignupSuccess(data.username || username.trim().toLowerCase(), data.role_name || roleCode);
       }
     } catch {
-      setError('Cannot reach local plant server. Verify network or server status.');
+      setError('Cannot reach plant API server. Verify network or deployment status.');
     } finally {
       setLoading(false);
     }

@@ -167,6 +167,26 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({ outbox }) =>
     }
   };
 
+  const handleDownloadBackup = async (fileName: string) => {
+    setErr(null);
+    try {
+      const res = await fetch(`/api/backup/download/${encodeURIComponent(fileName)}`);
+      if (!res.ok) {
+        setErr('Failed to download backup file.');
+        return;
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = fileName;
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch {
+      setErr('Download failed. Check server connection.');
+    }
+  };
+
   const handleExportJsonBackup = async () => {
     const res = await fetch('/api/backup/export-json');
     if (!res.ok) return;
@@ -556,13 +576,14 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({ outbox }) =>
                       {(b.sizeBytes / 1024).toFixed(1)} KB · Created {new Date(b.createdAt).toLocaleString()}
                     </p>
                   </div>
-                  <a
-                    href={`/api/backup/download/${encodeURIComponent(b.fileName)}`}
-                    className="inline-flex items-center gap-1 rounded-md border border-slate-300 dark:border-slate-700 px-3 py-1.5 font-semibold hover:bg-slate-50 dark:hover:bg-slate-800"
+                  <button
+                    type="button"
+                    onClick={() => void handleDownloadBackup(b.fileName)}
+                    className="inline-flex items-center gap-1 rounded-md border border-slate-300 dark:border-slate-700 px-3 py-1.5 font-semibold hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
                   >
                     <Download className="w-3.5 h-3.5" />
                     Download
-                  </a>
+                  </button>
                 </div>
               ))}
             </div>

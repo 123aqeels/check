@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   CheckSquare,
   ChevronLeft,
@@ -11,7 +11,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { exportRequestsToCSV } from '../lib/exportUtils';
-import type { PriorityLevel, User, VisitorRequest, VisitorType, WorkflowStatus } from '../types';
+import type { AttachmentItem, PriorityLevel, User, VisitorRequest, VisitorType, WorkflowStatus } from '../types';
 import { PriorityIndicator, StatusIndicator } from './StatusIndicator';
 
 interface RequestsListViewProps {
@@ -65,7 +65,37 @@ export const RequestsListView: React.FC<RequestsListViewProps> = ({
   const [selectedIds, setSelectedIds] = useState<number[]>([]);
   const [remarksInput, setRemarksInput] = useState('');
   const [actionMsg, setActionMsg] = useState<string | null>(null);
+  const [modalError, setModalError] = useState<string | null>(null);
+  const [detailAttachments, setDetailAttachments] = useState<AttachmentItem[]>([]);
+  const [fullRequest, setFullRequest] = useState<VisitorRequest | null>(null);
   const pageSize = 10;
+
+  useEffect(() => {
+    if (!selectedRequest) {
+      setFullRequest(null);
+      setDetailAttachments([]);
+      setModalError(null);
+      return;
+    }
+    setFullRequest(selectedRequest);
+    setModalError(null);
+    let cancelled = false;
+    fetch(`/api/requests/${selectedRequest.id}`)
+      .then(async (res) => {
+        if (!res.ok) return;
+        const data = await res.json();
+        if (!cancelled) {
+          if (data.request) setFullRequest(data.request);
+          setDetailAttachments(Array.isArray(data.attachments) ? data.attachments : []);
+        }
+      })
+      .catch(() => {
+        // ignore offline detail fetch
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedRequest?.id]);
 
   const canApprove = user.permissions.includes('requests:approve');
   const canExport = user.permissions.includes('reports:export');
@@ -115,35 +145,48 @@ export const RequestsListView: React.FC<RequestsListViewProps> = ({
   const handleBulkAction = async (action: 'approve' | 'reject' | 'close') => {
     if (selectedIds.length === 0) return;
     setActionMsg(null);
-    const res = await fetch('/api/requests/bulk-action', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ids: selectedIds, action, remarks: `Bulk ${action} by ${user.full_name}` }),
-    });
-    if (res.ok) {
-      setSelectedIds([]);
-      setActionMsg(`Bulk action (${action}) completed.`);
-      onRefresh();
+    try {
+      const res = await fetch('/api/requests/bulk-action', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ids: selectedIds, action, remarks: `Bulk ${action} by ${user.full_name}` }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) {
+        setSelectedIds([]);
+        setActionMsg(`Bulk action (${action}) completed.`);
+        onRefresh();
+      } else {
+        setActionMsg(data.error || 'Bulk action failed.');
+      }
+    } catch {
+      setActionMsg('Unable to reach server for bulk action.');
     }
   };
 
   const handleStatusTransition = async (reqId: number, status: WorkflowStatus) => {
     setActionMsg(null);
-    const res = await fetch(`/api/requests/${reqId}/status`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        status,
-        security_remarks: remarksInput,
-      }),
-    });
-    const data = await res.json();
-    if (res.ok) {
-      setRemarksInput('');
-      onSelectRequest(data.request);
-      onRefresh();
-    } else {
-      setActionMsg(data.error || 'Transition failed.');
+    setModalError(null);
+    try {
+      const res = await fetch(`/api/requests/${reqId}/status`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          status,
+          security_remarks: remarksInput,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) {
+        setRemarksInput('');
+        onSelectRequest(data.request);
+        setFullRequest(data.request);
+        onRefresh();
+      } else {
+        setModalError(data.error || 'Transition failed.');
+      }
+    } catch {
+      setModalError('Unable to reach server to update status.');
     }
   };
 
@@ -487,6 +530,60 @@ export const RequestsListView: React.FC<RequestsListViewProps> = ({
                   </p>
                 )}
               </div>
+
+              {/* Uploaded Photos, CNIC Scans & Supporting Attachments */}
+              {((fullRequest?.visitor_photo_data && fullRequest.visitor_photo_data.startsWith('data:image/')) ||
+                (fullRequest?.cnic_scan_data && fullRequest.cnic_scan_data.startsWith('data:image/')) ||
+                detailAttachments.length > 0) && (
+                <div className="border border-slate-200 dark:border-slate-800 rounded-lg p-4 space-y-3">
+                  <h3 className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+                    Visitor Photo, CNIC Scan &amp; Supporting Documents
+                  </h3>
+                  <div className="flex flex-wrap gap-4">
+                    {fullRequest?.visitor_photo_data && fullRequest.visitor_photo_data.startsWith('data:image/') && (
+                      <div className="space-y-1">
+                        <p className="text-[11px] text-slate-500">Visitor Photo</p>
+                        <img
+                          src={fullRequest.visitor_photo_data}
+                          alt="Visitor"
+                          className="w-24 h-24 object-cover rounded-lg border border-slate-200 dark:border-slate-700"
+                        />
+                      </div>
+                    )}
+                    {fullRequest?.cnic_scan_data && fullRequest.cnic_scan_data.startsWith('data:image/') && (
+                      <div className="space-y-1">
+                        <p className="text-[11px] text-slate-500">CNIC Scan</p>
+                        <img
+                          src={fullRequest.cnic_scan_data}
+                          alt="CNIC Scan"
+                          className="w-36 h-24 object-cover rounded-lg border border-slate-200 dark:border-slate-700"
+                        />
+                      </div>
+                    )}
+                  </div>
+                  {detailAttachments.length > 0 && (
+                    <div className="flex flex-wrap gap-2 pt-1">
+                      {detailAttachments.map((att, i) => (
+                        <span
+                          key={att.id ?? i}
+                          className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 dark:border-slate-700 px-2.5 py-1 text-xs font-mono text-slate-700 dark:text-slate-300"
+                        >
+                          {att.file_name} ({Math.max(1, Math.round(att.file_size / 1024))} KB)
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {modalError && (
+                <div
+                  role="alert"
+                  className="rounded-lg border border-red-300 bg-red-50 dark:bg-red-950/60 dark:border-red-800 px-4 py-2.5 text-xs font-medium text-red-800 dark:text-red-200"
+                >
+                  {modalError}
+                </div>
+              )}
 
               {/* Security Review Controls */}
               {canApprove && (

@@ -1,29 +1,55 @@
 import Database from 'better-sqlite3';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import {
   buildAdminDownloadExcelBuffer,
-  EXCEL_TABLES,
   getExcelWorkbookSummary,
   loadExcelBufferIntoDb,
   readExcelSheetForViewer,
   writeDatabaseToExcel,
-} from './excelDb.ts';
+} from './excelDb';
 
-const DATA_DIR = path.resolve(process.cwd(), 'data');
+export const IS_SERVERLESS = Boolean(
+  process.env.VERCEL || process.env.VERCEL_ENV || process.env.AWS_LAMBDA_FUNCTION_NAME
+);
+
+function resolveSeedDataDir(): string {
+  const currentDir = path.dirname(fileURLToPath(import.meta.url));
+  const candidates = [
+    path.resolve(process.cwd(), 'data'),
+    path.resolve(currentDir, '..', 'data'),
+  ];
+  for (const dir of candidates) {
+    if (fs.existsSync(path.join(dir, 'hpsl_database.xlsx'))) {
+      return dir;
+    }
+  }
+  return candidates[0];
+}
+
+const SEED_DATA_DIR = resolveSeedDataDir();
+const SEED_EXCEL_DB_PATH = path.resolve(SEED_DATA_DIR, 'hpsl_database.xlsx');
+const SEED_MEDIA_DIR = path.resolve(SEED_DATA_DIR, 'media');
+
+const DATA_DIR = IS_SERVERLESS ? path.join(os.tmpdir(), 'hpsl-data') : SEED_DATA_DIR;
 const BACKUP_DIR = path.resolve(DATA_DIR, 'backups');
 const MEDIA_DIR = path.resolve(DATA_DIR, 'media');
 const EXCEL_DB_PATH = path.resolve(DATA_DIR, 'hpsl_database.xlsx');
 
-fs.mkdirSync(DATA_DIR, { recursive: true });
-fs.mkdirSync(BACKUP_DIR, { recursive: true });
-fs.mkdirSync(MEDIA_DIR, { recursive: true });
+function ensureStorageDirs(): void {
+  fs.mkdirSync(DATA_DIR, { recursive: true });
+  fs.mkdirSync(BACKUP_DIR, { recursive: true });
+  fs.mkdirSync(MEDIA_DIR, { recursive: true });
+}
 
 const rawDb = new Database(':memory:');
 rawDb.pragma('foreign_keys = ON');
 
+let dbInitialized = false;
 let isHydratingExcel = false;
 let pendingExcelTimer: NodeJS.Timeout | null = null;
 
@@ -32,17 +58,28 @@ export function flushExcelNow(): void {
     clearTimeout(pendingExcelTimer);
     pendingExcelTimer = null;
   }
+  ensureStorageDirs();
   writeDatabaseToExcel(rawDb, EXCEL_DB_PATH, MEDIA_DIR);
 }
 
 function scheduleExcelFlush(): void {
   if (isHydratingExcel) return;
+  if (IS_SERVERLESS) {
+    try {
+      ensureStorageDirs();
+      writeDatabaseToExcel(rawDb, EXCEL_DB_PATH, MEDIA_DIR);
+    } catch (err) {
+      console.error('Serverless Excel DB sync error:', err);
+    }
+    return;
+  }
   if (pendingExcelTimer) {
     clearTimeout(pendingExcelTimer);
   }
   pendingExcelTimer = setTimeout(() => {
     pendingExcelTimer = null;
     try {
+      ensureStorageDirs();
       writeDatabaseToExcel(rawDb, EXCEL_DB_PATH, MEDIA_DIR);
     } catch (err) {
       console.error('Excel DB auto-sync error:', err);
@@ -378,6 +415,22 @@ CREATE INDEX IF NOT EXISTS idx_login_history_created ON login_history(created_at
 `;
 
 export function initializeDatabase() {
+  if (dbInitialized) return;
+  ensureStorageDirs();
+
+  if (IS_SERVERLESS && !fs.existsSync(EXCEL_DB_PATH) && fs.existsSync(SEED_EXCEL_DB_PATH)) {
+    fs.copyFileSync(SEED_EXCEL_DB_PATH, EXCEL_DB_PATH);
+    if (fs.existsSync(SEED_MEDIA_DIR)) {
+      for (const file of fs.readdirSync(SEED_MEDIA_DIR)) {
+        const srcFile = path.join(SEED_MEDIA_DIR, file);
+        const destFile = path.join(MEDIA_DIR, file);
+        if (fs.statSync(srcFile).isFile() && !fs.existsSync(destFile)) {
+          fs.copyFileSync(srcFile, destFile);
+        }
+      }
+    }
+  }
+
   isHydratingExcel = true;
   try {
     rawDb.exec(SQL_SCHEMA);
@@ -394,6 +447,7 @@ export function initializeDatabase() {
       seedDatabaseIfEmpty();
       writeDatabaseToExcel(rawDb, EXCEL_DB_PATH, MEDIA_DIR);
     }
+    dbInitialized = true;
   } finally {
     isHydratingExcel = false;
   }

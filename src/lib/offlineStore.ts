@@ -12,25 +12,29 @@ export interface OfflineQueueItem {
   createdAt: string;
 }
 
-export function saveDraftLocal(draft: Record<string, unknown>) {
+function draftKey(userId?: number) {
+  return userId ? `${DRAFT_STORAGE_KEY}_u${userId}` : DRAFT_STORAGE_KEY;
+}
+
+export function saveDraftLocal(draft: Record<string, unknown>, userId?: number) {
   try {
-    localStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify({ ...draft, savedAt: new Date().toISOString() }));
+    localStorage.setItem(draftKey(userId), JSON.stringify({ ...draft, savedAt: new Date().toISOString() }));
   } catch {
     // ignore storage quota errors
   }
 }
 
-export function loadDraftLocal(): (Record<string, unknown> & { savedAt?: string }) | null {
+export function loadDraftLocal(userId?: number): (Record<string, unknown> & { savedAt?: string }) | null {
   try {
-    const raw = localStorage.getItem(DRAFT_STORAGE_KEY);
+    const raw = localStorage.getItem(draftKey(userId));
     return raw ? JSON.parse(raw) : null;
   } catch {
     return null;
   }
 }
 
-export function clearDraftLocal() {
-  localStorage.removeItem(DRAFT_STORAGE_KEY);
+export function clearDraftLocal(userId?: number) {
+  localStorage.removeItem(draftKey(userId));
 }
 
 export function cacheRequests(requests: VisitorRequest[]) {

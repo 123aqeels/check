@@ -105,25 +105,52 @@ export const RequestFormModal: React.FC<RequestFormModalProps> = ({
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
-  // Restore auto-saved draft on open
+  // Restore auto-saved draft on open (scoped per user)
   useEffect(() => {
     if (!isOpen) return;
-    const saved = loadDraftLocal();
+    setError(null);
+    const saved = loadDraftLocal(user.id);
     if (saved) {
-      setForm((prev) => ({ ...prev, ...saved }));
+      setForm((prev) => ({
+        ...prev,
+        ...saved,
+        requestor_name: (saved.requestor_name as string) || user.full_name,
+        department: (saved.department as string) || user.department,
+        requestor_employee_id: (saved.requestor_employee_id as string) || user.employee_id,
+      }));
       if (saved.savedAt) setDraftSavedAt(saved.savedAt);
+    } else {
+      setForm((prev) => ({
+        ...prev,
+        requestor_name: user.full_name,
+        department: user.department,
+        requestor_employee_id: user.employee_id,
+      }));
     }
-  }, [isOpen]);
+  }, [isOpen, user.id, user.full_name, user.department, user.employee_id]);
+
+  // Populate default host when hosts list finishes loading
+  useEffect(() => {
+    if (!isOpen || hosts.length === 0) return;
+    setForm((prev) => {
+      if (prev.visitor_host_name.trim() || prev.visitor_host_user_id) return prev;
+      return {
+        ...prev,
+        visitor_host_user_id: String(hosts[0].id),
+        visitor_host_name: hosts[0].full_name,
+      };
+    });
+  }, [isOpen, hosts]);
 
   // Auto-save draft locally on change
   useEffect(() => {
     if (!isOpen) return;
     const timer = setTimeout(() => {
-      saveDraftLocal(form);
+      saveDraftLocal(form, user.id);
       setDraftSavedAt(new Date().toISOString());
     }, 600);
     return () => clearTimeout(timer);
-  }, [form, isOpen]);
+  }, [form, isOpen, user.id]);
 
   // Duplicate visitor & vehicle detection
   useEffect(() => {
@@ -216,6 +243,28 @@ export const RequestFormModal: React.FC<RequestFormModalProps> = ({
     setError(null);
 
     if (status === 'Submitted') {
+      const requiredChecks: [string, string][] = [
+        [form.visitor_name, 'Visitor Full Name'],
+        [form.visitor_host_name, 'Plant Host Employee / Host Display Name'],
+        [form.visitor_company_name, 'Visitor Company Name'],
+        [form.visitor_contact_number, 'Visitor Contact Number'],
+        [form.cnic_number, 'CNIC Number'],
+        [form.cnic_expiry_date, 'CNIC Expiry Date'],
+        [form.arrival_date, 'Arrival Date'],
+        [form.arrival_time, 'Arrival Time'],
+        [form.departure_date, 'Departure Date'],
+        [form.departure_time, 'Departure Time'],
+        [form.meeting_subject, 'Meeting Subject'],
+        [form.purpose_of_visit, 'Purpose of Visit'],
+        [form.visiting_area, 'Designated Visiting Area'],
+        [form.building, 'Building'],
+      ];
+      for (const [val, label] of requiredChecks) {
+        if (!String(val || '').trim()) {
+          setError(`${label} is mandatory before submitting.`);
+          return;
+        }
+      }
       if (!isValidCnic(form.cnic_number)) {
         setError('CNIC must match format XXXXX-XXXXXXX-X (13 digits).');
         return;
@@ -246,7 +295,7 @@ export const RequestFormModal: React.FC<RequestFormModalProps> = ({
     try {
       if (!isOnline) {
         enqueueOfflineAction({ type: 'CREATE_REQUEST', payload });
-        clearDraftLocal();
+        clearDraftLocal(user.id);
         onSubmitted(true);
         onClose();
         return;
@@ -257,20 +306,29 @@ export const RequestFormModal: React.FC<RequestFormModalProps> = ({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
       });
-      const data = await res.json();
+      const rawText = await res.text();
+      let data: { error?: string; code?: string } = {};
+      try {
+        data = rawText ? JSON.parse(rawText) : {};
+      } catch {
+        data = {};
+      }
       if (!res.ok) {
         if (data.code === 'DUPLICATE_VISITOR') {
-          setDupWarning(data.error);
+          setDupWarning(data.error || null);
         }
-        setError(data.error || 'Failed to save request.');
+        setError(data.error || `Failed to save request (HTTP ${res.status}).`);
         return;
       }
-      clearDraftLocal();
+      clearDraftLocal(user.id);
+      setForm(initialForm);
+      setAttachments([]);
+      setDraftSavedAt(null);
       onSubmitted(false);
       onClose();
     } catch {
       enqueueOfflineAction({ type: 'CREATE_REQUEST', payload });
-      clearDraftLocal();
+      clearDraftLocal(user.id);
       onSubmitted(true);
       onClose();
     } finally {
@@ -620,8 +678,9 @@ export const RequestFormModal: React.FC<RequestFormModalProps> = ({
           <button
             type="button"
             onClick={() => {
-              clearDraftLocal();
+              clearDraftLocal(user.id);
               setForm(initialForm);
+              setAttachments([]);
               setDraftSavedAt(null);
             }}
             className="text-xs font-medium text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 cursor-pointer"

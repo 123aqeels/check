@@ -10,6 +10,7 @@ import { ReportsView } from './components/ReportsView';
 import { RequestFormModal } from './components/RequestFormModal';
 import { RequestsListView } from './components/RequestsListView';
 import { useOnlineStatus } from './hooks/useOnlineStatus';
+import { setSessionToken } from './lib/apiClient';
 import {
   cacheAnalytics,
   cacheRequests,
@@ -72,6 +73,12 @@ export default function App() {
         fetch('/api/hosts'),
       ]);
 
+      if (reqRes.status === 401) {
+        setSessionToken(null);
+        setUser(null);
+        return;
+      }
+
       if (reqRes.ok) {
         const d = await reqRes.json();
         setRequests(d.requests || []);
@@ -106,6 +113,7 @@ export default function App() {
       .then(async (res) => {
         if (res.ok) {
           const data = await res.json();
+          if (data.token) setSessionToken(data.token);
           setUser(data.user);
         }
       })
@@ -147,7 +155,15 @@ export default function App() {
     } catch {
       // ignore offline logout
     }
+    setSessionToken(null);
     setUser(null);
+    setRequests([]);
+    setAnalytics(null);
+    setNotifications([]);
+    setOutbox([]);
+    setHosts([]);
+    setSelectedRequest(null);
+    setGateTargetRequest(null);
     setActiveTab('dashboard');
   };
 

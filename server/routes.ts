@@ -9,9 +9,10 @@ import {
   registerUserAccount,
   requireAuth,
   requirePermission,
+  revokeSessionToken,
   setSessionCookie,
   type AuthedRequest,
-} from './auth.ts';
+} from './auth';
 import {
   createDatabaseBackup,
   db,
@@ -22,8 +23,8 @@ import {
   hashPassword,
   importExcelWorkbook,
   reloadFromExcelDisk,
-} from './db.ts';
-import { dispatchLifecycleNotifications } from './notifications.ts';
+} from './db';
+import { dispatchLifecycleNotifications } from './notifications';
 
 const CNIC_REGEX = /^\d{5}-\d{7}-\d$/;
 
@@ -135,7 +136,7 @@ export function createApiRouter() {
       return;
     }
     setSessionCookie(res, result.signedCookie, req);
-    res.json({ user: result.user });
+    res.json({ user: result.user, token: result.signedCookie });
   });
 
   router.post('/auth/signup', (req, res) => {
@@ -173,6 +174,7 @@ export function createApiRouter() {
 
   router.post('/auth/logout', requireAuth, (req: AuthedRequest, res: Response) => {
     if (req.sessionId) {
+      revokeSessionToken(req.sessionId);
       db.prepare("UPDATE user_sessions SET revoked_at = datetime('now') WHERE id = ?").run(req.sessionId);
     }
     logAudit({
@@ -188,7 +190,7 @@ export function createApiRouter() {
   });
 
   router.get('/auth/me', requireAuth, (req: AuthedRequest, res: Response) => {
-    res.json({ user: req.user });
+    res.json({ user: req.user, token: req.sessionToken });
   });
 
   router.get('/hosts', requireAuth, (_req: AuthedRequest, res: Response) => {

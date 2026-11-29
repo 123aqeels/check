@@ -1,10 +1,11 @@
 import crypto from 'node:crypto';
 import type { CookieOptions, NextFunction, Request, Response } from 'express';
-import { db, hashPassword, verifyPassword } from './db.ts';
+import { db, hashPassword, IS_SERVERLESS, verifyPassword } from './db';
 
 const SESSION_COOKIE_NAME = 'hpsl_session';
 const SESSION_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
 const SESSION_TTL_HOURS = 12;
+const REVOKED_SESSIONS = new Set<string>();
 
 export interface AuthenticatedUser {
   id: number;
@@ -24,6 +25,7 @@ export interface AuthenticatedUser {
 export interface AuthedRequest extends Request {
   user?: AuthenticatedUser;
   sessionId?: string;
+  sessionToken?: string;
 }
 
 export function getClientIp(req: Request): string {
@@ -60,22 +62,50 @@ export function logAudit(params: {
   );
 }
 
-function signToken(rawToken: string): string {
-  const sig = crypto.createHmac('sha256', SESSION_SECRET).update(rawToken).digest('hex');
-  return `${rawToken}.${sig}`;
+interface SessionTokenPayload {
+  uid: number;
+  sid: string;
+  jti: string;
+  exp: number;
 }
 
-function verifySignedToken(cookieValue: string): string | null {
+function signToken(payload: SessionTokenPayload): string {
+  const encoded = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+  const sig = crypto.createHmac('sha256', SESSION_SECRET).update(encoded).digest('hex');
+  return `${encoded}.${sig}`;
+}
+
+function verifySignedToken(cookieValue: string): { encoded: string; payload: SessionTokenPayload } | null {
   const dotIdx = cookieValue.lastIndexOf('.');
   if (dotIdx <= 0) return null;
-  const rawToken = cookieValue.slice(0, dotIdx);
+  const encoded = cookieValue.slice(0, dotIdx);
   const sig = cookieValue.slice(dotIdx + 1);
-  const expected = crypto.createHmac('sha256', SESSION_SECRET).update(rawToken).digest('hex');
+  const expected = crypto.createHmac('sha256', SESSION_SECRET).update(encoded).digest('hex');
   const sigBuf = Buffer.from(sig, 'utf8');
   const expBuf = Buffer.from(expected, 'utf8');
   if (sigBuf.length !== expBuf.length) return null;
   if (!crypto.timingSafeEqual(sigBuf, expBuf)) return null;
-  return rawToken;
+  try {
+    const parsed = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8')) as SessionTokenPayload;
+    if (
+      typeof parsed?.uid !== 'number' ||
+      typeof parsed?.sid !== 'string' ||
+      typeof parsed?.jti !== 'string' ||
+      typeof parsed?.exp !== 'number'
+    ) {
+      return null;
+    }
+    if (parsed.exp <= Date.now()) {
+      return null;
+    }
+    return { encoded, payload: parsed };
+  } catch {
+    return null;
+  }
+}
+
+export function revokeSessionToken(sessionId: string) {
+  REVOKED_SESSIONS.add(sessionId);
 }
 
 function hashToken(rawToken: string): string {
@@ -232,9 +262,10 @@ function issueSessionForUser(userId: number, req: Request): {
   const ip = getClientIp(req);
   const ua = String(req.headers['user-agent'] || '').slice(0, 200);
   const sessionId = crypto.randomUUID();
-  const rawToken = crypto.randomBytes(32).toString('hex');
-  const tokenHash = hashToken(rawToken);
-  const expiresAt = new Date(Date.now() + SESSION_TTL_HOURS * 60 * 60 * 1000).toISOString();
+  const jti = crypto.randomBytes(16).toString('hex');
+  const expMs = Date.now() + SESSION_TTL_HOURS * 60 * 60 * 1000;
+  const expiresAt = new Date(expMs).toISOString();
+  const tokenHash = hashToken(jti);
 
   db.prepare(`
     INSERT INTO user_sessions (id, user_id, token_hash, ip_address, user_agent, expires_at)
@@ -244,7 +275,7 @@ function issueSessionForUser(userId: number, req: Request): {
   const authedUser = loadUserWithPermissions(userId)!;
   return {
     authedUser,
-    signedCookie: signToken(rawToken),
+    signedCookie: signToken({ uid: userId, sid: sessionId, jti, exp: expMs }),
     sessionId,
   };
 }
@@ -347,8 +378,8 @@ export function registerUserAccount(
 }
 
 function isHttpsRequest(req?: Request): boolean {
-  if (!req) return false;
-  if (req.secure) return true;
+  if (!req) return IS_SERVERLESS;
+  if (req.secure || IS_SERVERLESS) return true;
   const proto = req.headers['x-forwarded-proto'];
   return typeof proto === 'string' && proto.split(',')[0].trim() === 'https';
 }
@@ -379,38 +410,55 @@ export function clearSessionCookie(res: Response, req?: Request) {
 }
 
 export function requireAuth(req: AuthedRequest, res: Response, next: NextFunction) {
-  const cookieVal = req.cookies?.[SESSION_COOKIE_NAME] || req.headers['x-hpsl-session'];
+  const authHeader = req.headers.authorization;
+  const bearerToken =
+    typeof authHeader === 'string' && authHeader.toLowerCase().startsWith('bearer ')
+      ? authHeader.slice(7).trim()
+      : null;
+  const cookieVal = bearerToken || req.cookies?.[SESSION_COOKIE_NAME] || req.headers['x-hpsl-session'];
   if (!cookieVal || typeof cookieVal !== 'string') {
     res.status(401).json({ error: 'Authentication required.' });
     return;
   }
 
-  const rawToken = verifySignedToken(cookieVal);
-  if (!rawToken) {
-    res.status(401).json({ error: 'Invalid or tampered session token.' });
+  const verified = verifySignedToken(cookieVal);
+  if (!verified) {
+    res.status(401).json({ error: 'Invalid or expired session token.' });
     return;
   }
 
-  const tokenHash = hashToken(rawToken);
+  const { payload } = verified;
+  if (REVOKED_SESSIONS.has(payload.sid)) {
+    res.status(401).json({ error: 'Session revoked. Please sign in again.' });
+    return;
+  }
+
+  const tokenHash = hashToken(payload.jti);
   const session = db.prepare(`
     SELECT id, user_id, expires_at, revoked_at
     FROM user_sessions
     WHERE token_hash = ?
   `).get(tokenHash) as { id: string; user_id: number; expires_at: string; revoked_at: string | null } | undefined;
 
-  if (!session || session.revoked_at || new Date(session.expires_at).getTime() <= Date.now()) {
+  if (session) {
+    if (session.revoked_at || new Date(session.expires_at).getTime() <= Date.now()) {
+      res.status(401).json({ error: 'Session expired or revoked. Please sign in again.' });
+      return;
+    }
+  } else if (!IS_SERVERLESS) {
     res.status(401).json({ error: 'Session expired or revoked. Please sign in again.' });
     return;
   }
 
-  const user = loadUserWithPermissions(session.user_id);
+  const user = loadUserWithPermissions(session ? session.user_id : payload.uid);
   if (!user) {
     res.status(401).json({ error: 'Account inactive or unavailable.' });
     return;
   }
 
   req.user = user;
-  req.sessionId = session.id;
+  req.sessionId = session ? session.id : payload.sid;
+  req.sessionToken = cookieVal;
   next();
 }
 

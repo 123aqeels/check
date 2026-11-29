@@ -83,8 +83,18 @@ function cleanDefaultValue(dflt: string | null): string {
 }
 
 function coerceValue(col: ColumnInfo, rawVal: unknown, mediaDir: string): unknown {
-  const val = rehydrateCell(mediaDir, rawVal);
+  let val = rehydrateCell(mediaDir, rawVal);
   const isInt = col.type.toUpperCase().includes('INT');
+
+  if (val instanceof Date && !Number.isNaN(val.getTime())) {
+    if (col.name.includes('date')) {
+      val = val.toISOString().slice(0, 10);
+    } else if (col.name.includes('time') && !col.name.includes('_at')) {
+      val = val.toISOString().slice(11, 16);
+    } else {
+      val = val.toISOString();
+    }
+  }
 
   if (val === null || val === undefined || val === '') {
     if (col.notnull === 1) {
@@ -175,7 +185,7 @@ export function loadExcelBufferIntoDb(
   mediaDir: string,
   options: { preserveRedactedCredentials?: boolean } = {}
 ): { loadedSheets: string[]; totalRowsLoaded: number } {
-  const wb = XLSX.read(buffer, { type: 'buffer', raw: true });
+  const wb = XLSX.read(buffer, { type: 'buffer', raw: true, cellDates: true });
   const specBySheet = new Map(EXCEL_TABLES.map((s) => [s.sheetName.toLowerCase(), s]));
 
   const recognizedSheets = wb.SheetNames.filter((name) => specBySheet.has(name.toLowerCase()));
@@ -240,6 +250,12 @@ export function loadExcelBufferIntoDb(
         );
 
         for (const rawRow of rawRows) {
+          const hasAnyValue = colNames.some((col) => {
+            const cell = rawRow[col];
+            return cell !== null && cell !== undefined && String(cell).trim() !== '';
+          });
+          if (!hasAnyValue) continue;
+
           // Handle redacted credentials preservation when re-importing Admin-downloaded Excel
           if (options.preserveRedactedCredentials && spec.tableName === 'users') {
             const uname = String(rawRow.username || '').toLowerCase();

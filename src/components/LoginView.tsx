@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Eye, EyeOff, Lock, Shield, UserCheck } from 'lucide-react';
 import type { User } from '../types';
+import { setSessionToken } from '../lib/apiClient';
 import { SignupForm } from './SignupForm';
 
 interface LoginViewProps {
@@ -48,14 +49,23 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess, theme, onT
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ username, password }),
       });
-      const data = await res.json();
+      const rawText = await res.text();
+      let data: { error?: string; user?: User; token?: string } = {};
+      try {
+        data = rawText ? JSON.parse(rawText) : {};
+      } catch {
+        data = {};
+      }
       if (!res.ok) {
-        setError(data.error || 'Authentication failed.');
-      } else {
+        setError(data.error || `Authentication error (HTTP ${res.status}).`);
+      } else if (data.user) {
+        setSessionToken(data.token || null);
         onLoginSuccess(data.user);
+      } else {
+        setError('Invalid server response during sign-in.');
       }
     } catch {
-      setError('Cannot reach local plant server. Verify network or server status.');
+      setError('Cannot reach plant API server. Verify network or deployment status.');
     } finally {
       setLoading(false);
     }

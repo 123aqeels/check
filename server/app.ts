@@ -1,8 +1,8 @@
 import cookieParser from 'cookie-parser';
 import dotenv from 'dotenv';
 import express, { type NextFunction, type Request, type Response } from 'express';
-import { initializeDatabase } from './db';
-import { createApiRouter } from './routes';
+import { initializeDatabase } from './db.js';
+import { createApiRouter } from './routes.js';
 
 dotenv.config();
 

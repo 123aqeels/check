@@ -14,7 +14,7 @@ import {
   revokeSessionToken,
   setSessionCookie,
   type AuthedRequest,
-} from './auth';
+} from './auth.js';
 import {
   createDatabaseBackup,
   db,
@@ -25,9 +25,9 @@ import {
   hashPassword,
   importExcelWorkbook,
   reloadFromExcelDisk,
-} from './db';
-import { EXCEL_TABLES } from './excelDb';
-import { dispatchLifecycleNotifications } from './notifications';
+} from './db.js';
+import { EXCEL_TABLES } from './excelDb.js';
+import { dispatchLifecycleNotifications } from './notifications.js';
 
 const CNIC_REGEX = /^\d{5}-\d{7}-\d$/;
 

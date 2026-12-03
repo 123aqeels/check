@@ -1,4 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import { getApiApp } from '../server/app.js';
 
 export default async function handler(req: IncomingMessage, res: ServerResponse) {
   if (req.url && !req.url.startsWith('/api')) {
@@ -25,7 +26,6 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       }
     }
 
-    const { getApiApp } = await import('../server/app');
     const app = await getApiApp();
     return app(req as Parameters<typeof app>[0], res as Parameters<typeof app>[1]);
   } catch (err) {

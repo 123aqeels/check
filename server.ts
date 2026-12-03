@@ -1,8 +1,8 @@
 import express from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
-import { getApiApp } from './server/app';
-import { ensureDailyAutoBackup, flushExcelNow } from './server/db';
+import { getApiApp } from './server/app.js';
+import { ensureDailyAutoBackup, flushExcelNow } from './server/db.js';
 
 const PORT = Number(process.env.PORT || 3000);
 const IS_PROD = process.env.NODE_ENV === 'production';

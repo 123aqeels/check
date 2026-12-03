@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import type { CookieOptions, NextFunction, Request, Response } from 'express';
-import { db, hashPassword, IS_SERVERLESS, verifyPassword } from './db';
+import { db, hashPassword, IS_SERVERLESS, verifyPassword } from './db.js';
 
 const SESSION_COOKIE_NAME = 'hub_plant_session';
 const SESSION_TTL_HOURS = 12;

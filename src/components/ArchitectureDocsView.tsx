@@ -21,7 +21,7 @@ export const ArchitectureDocsView: React.FC = () => {
           System Architecture, ERD &amp; Offline Deployment Manual
         </h1>
         <p className="text-sm text-slate-600 dark:text-slate-400 mt-0.5">
-          Complete technical documentation for HPSL Plant Access Security local intranet deployment
+          Complete technical documentation for Hub Plant Access Security local intranet deployment
         </p>
       </div>
 
@@ -48,7 +48,7 @@ export const ArchitectureDocsView: React.FC = () => {
             <>
               <h2 className="text-lg font-bold">01. Complete System Architecture</h2>
               <p className="text-slate-600 dark:text-slate-300">
-                HPSL GateGuard operates as a self-contained, offline-first client-server Progressive Web Application
+                Hub Plant GateGuard operates as a self-contained, offline-first client-server Progressive Web Application
                 designed for air-gapped or local company LAN plant networks without internet dependencies.
               </p>
               <pre className="p-4 rounded-lg bg-slate-950 text-slate-100 font-mono text-xs overflow-x-auto">
@@ -64,7 +64,7 @@ export const ArchitectureDocsView: React.FC = () => {
    |-- Daily Hot Backup Scheduler (6h check -> data/backups/)
    |
    v
-[SQLite WAL Engine (data/hpsl_security.db)]
+[Excel-Backed In-Memory Engine (data/hub_plant_database.xlsx)]
    |-- 14 Normalized Tables with Foreign Keys & High-Speed Indexes`}
               </pre>
             </>
@@ -186,7 +186,7 @@ npm run build
 NODE_ENV=production PORT=3000 npm start
 
 # 4. Recommended Production Process Manager (PM2 / systemd on Ubuntu/Windows Server)
-pm2 start "npm start" --name hpsl-gateguard
+pm2 start "npm start" --name hub-plant-gateguard
 pm2 save`}
               </pre>
               <p className="text-slate-600 dark:text-slate-300">
@@ -199,8 +199,8 @@ pm2 save`}
             <>
               <h2 className="text-lg font-bold">08. Backup, Recovery &amp; Future Enhancements</h2>
               <ul className="list-disc pl-5 space-y-1.5 text-slate-600 dark:text-slate-300">
-                <li><strong>Daily Hot Backups:</strong> Automatic SQLite online backups (<code>db.backup()</code>) execute at startup and every 6 hours into <code>data/backups/hpsl_backup_daily_YYYY-MM-DD.db</code> without locking gate check-in writes.</li>
-                <li><strong>Recovery Procedure:</strong> Stop server, copy desired <code>.db</code> file over <code>data/hpsl_security.db</code>, or use Admin Console &rarr; Backup &amp; Restore &rarr; Restore JSON Snapshot (which auto-creates a pre-restore snapshot first).</li>
+                <li><strong>Daily Hot Backups:</strong> Automatic workbook snapshots execute at startup and every 6 hours into <code>data/backups/hub_plant_backup_daily_YYYY-MM-DD.xlsx</code> without locking gate check-in writes.</li>
+                <li><strong>Recovery Procedure:</strong> Stop server, copy desired <code>.xlsx</code> file over <code>data/hub_plant_database.xlsx</code>, or use Admin Console &rarr; Excel Database &rarr; Load Excel (.xlsx).</li>
                 <li><strong>Future Enhancements:</strong> Intranet Active Directory / LDAP SSO binding, ANPR gate camera license-plate OCR integration, GSM modem SMS AT-command worker, and RFID turnstile barrier relay integration.</li>
               </ul>
             </>

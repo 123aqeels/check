@@ -64,7 +64,7 @@ export const GateCheckInView: React.FC<GateCheckInViewProps> = ({
 
     const qrPayload = JSON.stringify({
       req: activeReq.request_number,
-      pass: activeReq.pass_code || activeReq.qr_code_token || 'HPSL-PASS',
+      pass: activeReq.pass_code || activeReq.qr_code_token || 'HUB-PASS',
       cnic: activeReq.cnic_number,
       visitor: activeReq.visitor_name,
       zone: activeReq.visiting_area,
@@ -422,7 +422,7 @@ export const GateCheckInView: React.FC<GateCheckInViewProps> = ({
                       className="w-full h-44 rounded-lg border border-slate-300 dark:border-slate-700 bg-white touch-none cursor-crosshair"
                     />
                     <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                      Sign inside the box to acknowledge HPSL plant HSE safety rules.
+                      Sign inside the box to acknowledge Hub Plant HSE safety rules.
                     </p>
                   </div>
                 </div>
@@ -505,7 +505,7 @@ export const GateCheckInView: React.FC<GateCheckInViewProps> = ({
                   <div className="flex items-center gap-2.5">
                     <ShieldCheck className="w-6 h-6 text-amber-600" />
                     <div>
-                      <p className="text-sm font-bold tracking-tight">HPSL PLANT VISITOR PASS</p>
+                      <p className="text-sm font-bold tracking-tight">HUB PLANT VISITOR PASS</p>
                       <p className="text-[11px] text-slate-600">Site A · Authorized Gate Entry</p>
                     </div>
                   </div>

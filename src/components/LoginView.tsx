@@ -115,7 +115,7 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess, theme, onT
         {!imgError ? (
           <img
             src="/src/assets/images/hpsl_plant_gate_1795166148859.jpg"
-            alt="HPSL Industrial Plant Main Security Gatehouse"
+            alt="Hub Plant Industrial Plant Main Security Gatehouse"
             referrerPolicy="no-referrer"
             onError={() => setImgError(true)}
             className="absolute inset-0 w-full h-full object-cover opacity-65"
@@ -129,12 +129,12 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess, theme, onT
           <div className="flex items-center gap-3">
             <img
               src="/src/assets/images/hpsl_security_emblem_1795166148541.jpg"
-              alt="HPSL Security Emblem"
+              alt="Hub Plant Security Emblem"
               referrerPolicy="no-referrer"
               className="w-11 h-11 rounded-lg object-cover border border-amber-500/40"
             />
             <div>
-              <p className="text-sm font-semibold tracking-tight text-white">HPSL Plant Security</p>
+              <p className="text-sm font-semibold tracking-tight text-white">Hub Plant Security</p>
               <p className="text-xs text-slate-300">Site A · Main Gate Control</p>
             </div>
           </div>

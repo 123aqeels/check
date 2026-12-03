@@ -48,11 +48,11 @@ async function startServer() {
   }
 
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`HPSL Plant Access Security Server running on http://0.0.0.0:${PORT}`);
+    console.log(`Hub Plant Access Security Server running on http://0.0.0.0:${PORT}`);
   });
 }
 
 startServer().catch((err) => {
-  console.error('Failed to start HPSL server:', err);
+  console.error('Failed to start Hub Plant server:', err);
   process.exit(1);
 });

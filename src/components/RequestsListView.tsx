@@ -288,13 +288,15 @@ export const RequestsListView: React.FC<RequestsListViewProps> = ({
             >
               {isSiteManager ? 'Bulk Site Manager Approve' : 'Bulk Security Approve'}
             </button>
-            <button
-              type="button"
-              onClick={() => handleBulkAction('reject')}
-              className="rounded-md bg-red-700 px-2.5 py-1 text-xs font-semibold text-white hover:bg-red-600 cursor-pointer"
-            >
-              Bulk Reject
-            </button>
+            {isSiteManager && (
+              <button
+                type="button"
+                onClick={() => handleBulkAction('reject')}
+                className="rounded-md bg-red-700 px-2.5 py-1 text-xs font-semibold text-white hover:bg-red-600 cursor-pointer"
+              >
+                Bulk Reject
+              </button>
+            )}
           </div>
         )}
       </div>
@@ -682,18 +684,6 @@ export const RequestsListView: React.FC<RequestsListViewProps> = ({
                     >
                       <CheckSquare className="w-3.5 h-3.5" />
                       Security Officer Approve
-                    </button>
-                    <button
-                      type="button"
-                      disabled={
-                        !approvalAuthorityEnabled ||
-                        ['Rejected', 'Checked Out', 'Closed'].includes(activeDetail.status)
-                      }
-                      onClick={() => handleStatusTransition(activeDetail.id, 'Rejected')}
-                      className="inline-flex items-center gap-1 rounded-lg bg-red-700 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-red-600 disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
-                    >
-                      <XCircle className="w-3.5 h-3.5" />
-                      Reject Access
                     </button>
                     {onOpenGatePass && canGatePass && (
                       <button

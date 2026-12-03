@@ -190,7 +190,7 @@ export function loadExcelBufferIntoDb(
 
   const recognizedSheets = wb.SheetNames.filter((name) => specBySheet.has(name.toLowerCase()));
   if (recognizedSheets.length === 0) {
-    throw new Error('No recognized HPSL database worksheets found in Excel workbook.');
+    throw new Error('No recognized Hub Plant database worksheets found in Excel workbook.');
   }
 
   // Snapshot existing credentials in case uploaded sheet has [PROTECTED] placeholders
@@ -337,7 +337,7 @@ export function getExcelWorkbookSummary(excelPath: string) {
 
   return {
     fileName: path.basename(excelPath),
-    relativePath: 'data/hpsl_database.xlsx',
+    relativePath: 'data/hub_plant_database.xlsx',
     sizeBytes: stat.size,
     lastModified: stat.mtime.toISOString(),
     sheets,

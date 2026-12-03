@@ -30,7 +30,7 @@ import type {
 export default function App() {
   const isOnline = useOnlineStatus();
   const [theme, setTheme] = useState<'light' | 'dark'>(() => {
-    const saved = localStorage.getItem('hpsl_theme');
+    const saved = localStorage.getItem('hub_plant_theme') || localStorage.getItem('hpsl_theme');
     return saved === 'dark' ? 'dark' : 'light';
   });
 
@@ -55,7 +55,7 @@ export default function App() {
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', theme === 'dark');
-    localStorage.setItem('hpsl_theme', theme);
+    localStorage.setItem('hub_plant_theme', theme);
   }, [theme]);
 
   const showToast = useCallback((msg: string) => {
@@ -202,7 +202,7 @@ export default function App() {
   if (!authChecked) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-slate-50 dark:bg-slate-950 text-slate-600 dark:text-slate-300 text-sm">
-        Initializing HPSL Plant Access Security...
+        Initializing Hub Plant Access Security...
       </div>
     );
   }
@@ -302,7 +302,7 @@ export default function App() {
         (user.permissions.includes('admin:users') ||
           user.permissions.includes('admin:audit') ||
           user.permissions.includes('admin:config') ||
-          user.permissions.includes('admin:backup')) && <AdminConsoleView outbox={outbox} />}
+          user.permissions.includes('admin:backup')) && <AdminConsoleView outbox={outbox} currentUser={user} />}
 
       {activeTab === 'docs' && <ArchitectureDocsView />}
 

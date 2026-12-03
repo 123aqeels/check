@@ -11,6 +11,7 @@ import {
   Shield,
   ShieldAlert,
   ShieldCheck,
+  Trash2,
   UserPlus,
   X,
 } from 'lucide-react';
@@ -28,6 +29,7 @@ import type {
 
 interface AdminConsoleViewProps {
   outbox: NotificationItem[];
+  currentUser: User;
 }
 
 interface RoleRow {
@@ -46,7 +48,7 @@ const ROLE_ORDER = [
   'SECURITY_ADMIN',
 ];
 
-export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({ outbox }) => {
+export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({ outbox, currentUser }) => {
   const [subTab, setSubTab] = useState<'users' | 'excel' | 'audit' | 'outbox' | 'config' | 'backup'>('users');
   const [users, setUsers] = useState<User[]>([]);
   const [roles, setRoles] = useState<RoleRow[]>([]);
@@ -62,7 +64,6 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({ outbox }) =>
     employee_id: '',
     username: '',
     full_name: '',
-    cnic: '',
     email: '',
     department: '',
     phone: '',
@@ -81,6 +82,8 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({ outbox }) =>
     department: string;
     password: string;
   } | null>(null);
+  const [confirmDeleteUser, setConfirmDeleteUser] = useState<User | null>(null);
+  const [deletingUserId, setDeletingUserId] = useState<number | null>(null);
 
   const loadAll = async () => {
     try {
@@ -149,7 +152,6 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({ outbox }) =>
       employee_id: '',
       username: '',
       full_name: '',
-      cnic: '',
       email: '',
       department: '',
       phone: '',
@@ -251,6 +253,30 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({ outbox }) =>
     await apiFetch(`/api/users/${id}/unlock`, { method: 'POST' });
     setMsg('Account unlocked.');
     void loadAll();
+  };
+
+  const handleDeleteUser = async (u: User) => {
+    setErr(null);
+    setMsg(null);
+    setDeletingUserId(u.id);
+    try {
+      const res = await apiFetch(`/api/users/${u.id}`, { method: 'DELETE' });
+      const data = await res.json();
+      if (!res.ok) {
+        setErr(data.error || 'Could not delete user account.');
+        return;
+      }
+      if (editingUser?.id === u.id) {
+        setEditingUser(null);
+      }
+      setConfirmDeleteUser(null);
+      setMsg(`Deleted account "@${u.username}" (${u.full_name}) from system and Excel database.`);
+      void loadAll();
+    } catch {
+      setErr('Failed to reach server while deleting account.');
+    } finally {
+      setDeletingUserId(null);
+    }
   };
 
   const handleSaveConfig = async () => {
@@ -416,16 +442,15 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({ outbox }) =>
               </div>
 
               <div>
-                <label htmlFor="reg-cnic" className={labelCls}>
-                  CNIC {isRequesterSelected ? '*' : '(Optional)'}
+                <label htmlFor="reg-empid" className={labelCls}>
+                  Employee ID (Auto if blank)
                 </label>
                 <input
-                  id="reg-cnic"
-                  required={isRequesterSelected}
-                  placeholder="XXXXX-XXXXXXX-X"
-                  className={`${inputCls} font-mono`}
-                  value={newUser.cnic}
-                  onChange={(e) => setNewUser({ ...newUser, cnic: formatCnicInput(e.target.value) })}
+                  id="reg-empid"
+                  placeholder="e.g. HUB-0210"
+                  className={`${inputCls} font-mono uppercase`}
+                  value={newUser.employee_id}
+                  onChange={(e) => setNewUser({ ...newUser, employee_id: e.target.value })}
                 />
               </div>
 
@@ -451,7 +476,7 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({ outbox }) =>
                   id="reg-email"
                   required
                   type="email"
-                  placeholder="user@hpsl-plant.com"
+                  placeholder="user@hub-plant.com"
                   className={inputCls}
                   value={newUser.email}
                   onChange={(e) => setNewUser({ ...newUser, email: e.target.value })}
@@ -498,7 +523,7 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({ outbox }) =>
                 </div>
               </div>
 
-              <div>
+              <div className="sm:col-span-2 lg:col-span-2">
                 <label htmlFor="reg-department" className={labelCls}>
                   Department (Optional)
                 </label>
@@ -508,19 +533,6 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({ outbox }) =>
                   className={inputCls}
                   value={newUser.department}
                   onChange={(e) => setNewUser({ ...newUser, department: e.target.value })}
-                />
-              </div>
-
-              <div>
-                <label htmlFor="reg-empid" className={labelCls}>
-                  Employee ID (Auto if blank)
-                </label>
-                <input
-                  id="reg-empid"
-                  placeholder="e.g. HPSL-0210"
-                  className={`${inputCls} font-mono uppercase`}
-                  value={newUser.employee_id}
-                  onChange={(e) => setNewUser({ ...newUser, employee_id: e.target.value })}
                 />
               </div>
             </div>
@@ -651,13 +663,52 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({ outbox }) =>
             </form>
           )}
 
+          {/* Admin-Only Delete Confirmation Banner */}
+          {confirmDeleteUser && currentUser.role_code === 'SECURITY_ADMIN' && (
+            <div
+              role="alertdialog"
+              aria-labelledby="delete-account-title"
+              className="rounded-xl border border-red-300 dark:border-red-800 bg-red-50/90 dark:bg-red-950/40 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+            >
+              <div className="space-y-1">
+                <h3 id="delete-account-title" className="text-sm font-semibold text-red-900 dark:text-red-200 flex items-center gap-2">
+                  <Trash2 className="w-4 h-4 text-red-600 dark:text-red-400" />
+                  Confirm Permanent Account Deletion
+                </h3>
+                <p className="text-xs text-red-800 dark:text-red-300">
+                  Are you sure you want to permanently delete <strong>{confirmDeleteUser.full_name}</strong> (
+                  <span className="font-mono">@{confirmDeleteUser.username}</span>, {confirmDeleteUser.role_name})? This revokes their access immediately and removes the account from the Excel workbook.
+                </p>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setConfirmDeleteUser(null)}
+                  disabled={deletingUserId === confirmDeleteUser.id}
+                  className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleDeleteUser(confirmDeleteUser)}
+                  disabled={deletingUserId === confirmDeleteUser.id}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-red-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-60 cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  {deletingUserId === confirmDeleteUser.id ? 'Deleting...' : 'Delete Account'}
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* Registered Users Table */}
           <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
             <div className="overflow-x-auto">
               <table className="w-full text-left border-collapse text-xs">
                 <thead>
                   <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 font-semibold text-slate-600 dark:text-slate-400">
-                    <th className="py-2.5 px-4">User &amp; CNIC</th>
+                    <th className="py-2.5 px-4">User &amp; Employee ID</th>
                     <th className="py-2.5 px-4">Assigned Role</th>
                     <th className="py-2.5 px-4">Contact / Dept</th>
                     <th className="py-2.5 px-4">Login Status</th>
@@ -669,6 +720,7 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({ outbox }) =>
                   {users.map((u) => {
                     const isLocked = Boolean(u.locked_until && new Date(u.locked_until).getTime() > Date.now());
                     const isPrimaryAdmin = u.username.toLowerCase() === 'admin';
+                    const isSelf = u.id === currentUser.id;
                     const isApproverRole = u.role_code === 'SITE_MANAGER' || u.role_code === 'SECURITY_OFFICER';
                     const canApproveEnabled = u.can_approve !== 0;
 
@@ -679,7 +731,9 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({ outbox }) =>
                           <div className="font-mono text-slate-500">
                             @{u.username} · {u.email}
                           </div>
-                          {u.cnic && <div className="font-mono text-[11px] text-slate-400">CNIC: {u.cnic}</div>}
+                          <div className="font-mono text-[11px] text-slate-400">
+                            ID: {u.employee_id}{u.cnic ? ` · CNIC: ${u.cnic}` : ''}
+                          </div>
                         </td>
                         <td className="py-2.5 px-4">
                           <select
@@ -776,6 +830,22 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({ outbox }) =>
                           >
                             {u.is_active ? 'Disable Login' : 'Enable Login'}
                           </button>
+                          {currentUser.role_code === 'SECURITY_ADMIN' && (
+                            <button
+                              type="button"
+                              disabled={isPrimaryAdmin || isSelf}
+                              onClick={() => setConfirmDeleteUser(u)}
+                              title={
+                                isPrimaryAdmin || isSelf
+                                  ? 'Primary Admin and active self-account cannot be deleted'
+                                  : `Delete account @${u.username}`
+                              }
+                              className="inline-flex items-center gap-1 rounded border border-red-300 dark:border-red-800 px-2 py-1 text-[11px] font-medium text-red-700 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                              Delete
+                            </button>
+                          )}
                         </td>
                       </tr>
                     );
@@ -870,7 +940,7 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({ outbox }) =>
                   const canMailto = item.channel === 'EMAIL' && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(recipient);
                   const mailtoHref = canMailto
                     ? `mailto:${encodeURIComponent(recipient)}?subject=${encodeURIComponent(
-                        `[HPSL Plant Access] ${item.title}`
+                        `[Hub Plant Access] ${item.title}`
                       )}&body=${encodeURIComponent(item.message)}`
                     : '';
 
@@ -953,7 +1023,7 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({ outbox }) =>
                 Excel Workbook Backup Archives (.xlsx)
               </h2>
               <p className="text-xs text-slate-500 mt-1">
-                All operational data is stored and maintained directly in data/hpsl_database.xlsx. Create or download workbook backups below.
+                All operational data is stored and maintained directly in data/hub_plant_database.xlsx. Create or download workbook backups below.
               </p>
             </div>
             <button

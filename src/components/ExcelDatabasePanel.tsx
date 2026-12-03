@@ -288,7 +288,7 @@ export const ExcelDatabasePanel: React.FC = () => {
         {/* Spreadsheet Grid */}
         {loading && !sheetData ? (
           <div className="p-8 text-center text-xs text-slate-500 dark:text-slate-400">
-            Reading worksheet {activeSheet} from hpsl_database.xlsx...
+            Reading worksheet {activeSheet} from hub_plant_database.xlsx...
           </div>
         ) : !sheetData || sheetData.columns.length === 0 ? (
           <div className="p-8 text-center text-xs text-slate-500 dark:text-slate-400">

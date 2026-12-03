@@ -1,10 +1,10 @@
-# HPSL Plant Access Security & Visitor Notification Management System
+# Hub Plant Access Security & Visitor Notification Management System
 
 ## 1. Complete System Architecture
-HPSL GateGuard is a local-network-first, offline-capable Progressive Web Application (PWA) built for industrial plant gatehouse security and visitor lifecycle governance:
+Hub Plant GateGuard is a local-network-first, offline-capable Progressive Web Application (PWA) built for industrial plant gatehouse security and visitor lifecycle governance:
 - **Presentation Tier (PWA Client)**: React 19 + TypeScript + Tailwind CSS v4 bundled with Vite and `vite-plugin-pwa` (Workbox service worker precache + runtime `NetworkFirst` API cache + LocalStorage draft auto-save & offline mutation queue).
 - **Application Tier (Local Node.js / Express Server)**: Runs on port `3000` inside the company intranet (`server.ts`, `server/routes.ts`, `server/auth.ts`, `server/notifications.ts`). Provides RBAC authorization, CNIC & duplicate detection validation, QR/Barcode pass tokenization, audit logging, and notification dispatching.
-- **Persistence Tier (SQLite WAL)**: Embedded SQLite database (`data/hpsl_security.db`) with `PRAGMA journal_mode = WAL` and `PRAGMA foreign_keys = ON`, requiring zero external cloud or database server dependencies.
+- **Persistence Tier (Excel Workbook)**: Live Excel-backed storage (`data/hub_plant_database.xlsx`) synchronized automatically in memory and on disk, requiring zero external cloud or database server dependencies.
 
 ## 2. Database Entity Relationship Diagram (ERD)
 ```
@@ -66,13 +66,13 @@ npm run build
 NODE_ENV=production PORT=3000 npm start
 ```
 For permanent plant deployment on Windows Server or Ubuntu LTS:
-- Run behind `pm2` (`pm2 start "npm start" --name hpsl-gateguard`) or `systemd`.
-- Bind an internal Nginx TLS reverse proxy (`https://gate.hpsl.local`) with your organization's local CA certificate so browser webcam capture (`getUserMedia`) and PWA installation work across all LAN gatehouse tablets and PCs without internet access.
+- Run behind `pm2` (`pm2 start "npm start" --name hub-plant-gateguard`) or `systemd`.
+- Bind an internal Nginx TLS reverse proxy (`https://gate.hub-plant.local`) with your organization's local CA certificate so browser webcam capture (`getUserMedia`) and PWA installation work across all LAN gatehouse tablets and PCs without internet access.
 
 ## 8. Backup & Recovery Procedure
-- **Automated Daily Hot Backup**: Runs automatically via SQLite online backup API (`db.backup()`) into `data/backups/hpsl_backup_daily_YYYY-MM-DD.db`.
-- **Manual & JSON Snapshots**: Security Administrators can trigger `.db` snapshots, download `.db` files, or export/restore JSON snapshots directly from **Security Admin Console -> Backup & Restore**.
-- **Disaster Recovery**: Stop the Node service, replace `data/hpsl_security.db` with the verified backup `.db` file, and restart the service.
+- **Automated Daily Hot Backup**: Runs automatically into `data/backups/hub_plant_backup_daily_YYYY-MM-DD.xlsx`.
+- **Manual & Workbook Snapshots**: Security Administrators can trigger `.xlsx` snapshots, download `.xlsx` files, or reload/import workbooks directly from **Security Admin Console -> Backups / Excel Database**.
+- **Disaster Recovery**: Stop the Node service, replace `data/hub_plant_database.xlsx` with the verified backup `.xlsx` file, and restart the service.
 
 ## 9. Future Enhancement Recommendations
 1. Intranet Active Directory / LDAP authentication integration.

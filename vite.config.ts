@@ -15,8 +15,8 @@ export default defineConfig(() => {
         includeAssets: ['icon.svg', 'apple-touch-icon.png', 'pwa-192x192.png', 'pwa-512x512.png'],
         manifest: {
           id: '/',
-          name: 'HPSL Plant Access Security',
-          short_name: 'HPSL Gate',
+          name: 'Hub Plant Access Security',
+          short_name: 'Hub Plant Gate',
           description:
             'Industrial plant access control, visitor request workflow, gate check-in, and offline audit system.',
           theme_color: '#0f172a',
@@ -54,7 +54,7 @@ export default defineConfig(() => {
               urlPattern: /^\/api\/(requests|visitors|vehicles|analytics|notifications|config)/i,
               handler: 'NetworkFirst',
               options: {
-                cacheName: 'hpsl-api-cache',
+                cacheName: 'hub-plant-api-cache',
                 networkTimeoutSeconds: 3,
                 expiration: {
                   maxEntries: 60,

@@ -24,7 +24,10 @@ function resolveSeedDataDir(): string {
     path.resolve(currentDir, '..', 'data'),
   ];
   for (const dir of candidates) {
-    if (fs.existsSync(path.join(dir, 'hpsl_database.xlsx'))) {
+    if (
+      fs.existsSync(path.join(dir, 'hub_plant_database.xlsx')) ||
+      fs.existsSync(path.join(dir, 'hpsl_database.xlsx'))
+    ) {
       return dir;
     }
   }
@@ -32,13 +35,16 @@ function resolveSeedDataDir(): string {
 }
 
 const SEED_DATA_DIR = resolveSeedDataDir();
-const SEED_EXCEL_DB_PATH = path.resolve(SEED_DATA_DIR, 'hpsl_database.xlsx');
+const SEED_EXCEL_DB_PATH = fs.existsSync(path.resolve(SEED_DATA_DIR, 'hub_plant_database.xlsx'))
+  ? path.resolve(SEED_DATA_DIR, 'hub_plant_database.xlsx')
+  : path.resolve(SEED_DATA_DIR, 'hpsl_database.xlsx');
 const SEED_MEDIA_DIR = path.resolve(SEED_DATA_DIR, 'media');
 
-const DATA_DIR = IS_SERVERLESS ? path.join(os.tmpdir(), 'hpsl-data') : SEED_DATA_DIR;
+const DATA_DIR = IS_SERVERLESS ? path.join(os.tmpdir(), 'hub-plant-data') : SEED_DATA_DIR;
 const BACKUP_DIR = path.resolve(DATA_DIR, 'backups');
 const MEDIA_DIR = path.resolve(DATA_DIR, 'media');
-const EXCEL_DB_PATH = path.resolve(DATA_DIR, 'hpsl_database.xlsx');
+const EXCEL_DB_PATH = path.resolve(DATA_DIR, 'hub_plant_database.xlsx');
+const LEGACY_EXCEL_DB_PATH = path.resolve(DATA_DIR, 'hpsl_database.xlsx');
 
 function ensureStorageDirs(): void {
   fs.mkdirSync(DATA_DIR, { recursive: true });
@@ -432,6 +438,10 @@ export function initializeDatabase() {
     }
   }
 
+  if (!fs.existsSync(EXCEL_DB_PATH) && fs.existsSync(LEGACY_EXCEL_DB_PATH)) {
+    fs.copyFileSync(LEGACY_EXCEL_DB_PATH, EXCEL_DB_PATH);
+  }
+
   isHydratingExcel = true;
   try {
     rawDb.exec(SQL_SCHEMA);
@@ -446,6 +456,13 @@ export function initializeDatabase() {
         syncRolesAndPermissions();
       }
       writeDatabaseToExcel(rawDb, EXCEL_DB_PATH, MEDIA_DIR);
+      if (!IS_SERVERLESS && fs.existsSync(LEGACY_EXCEL_DB_PATH)) {
+        try {
+          fs.unlinkSync(LEGACY_EXCEL_DB_PATH);
+        } catch {
+          // ignore cleanup failure
+        }
+      }
     } else {
       seedDatabaseIfEmpty();
       writeDatabaseToExcel(rawDb, EXCEL_DB_PATH, MEDIA_DIR);
@@ -542,7 +559,7 @@ function syncRolesAndPermissions() {
     ['requests:view_own', 'Requests', 'View own submitted requests'],
     ['requests:approve', 'Workflow', 'Review, approve, or reject visitor requests'],
     ['requests:approve_site_manager', 'Workflow', 'Site Manager first-stage approval/rejection of visitor requests'],
-    ['requests:approve_security_officer', 'Workflow', 'Security Officer final approval/rejection after Site Manager approval'],
+    ['requests:approve_security_officer', 'Workflow', 'Security Officer final approval after Site Manager approval'],
     ['gate:checkin', 'Gate', 'Perform CNIC verification, photo/signature capture, and check-in'],
     ['gate:checkout', 'Gate', 'Record visitor & vehicle exit check-out'],
     ['gate:print_pass', 'Gate', 'Generate and print QR/Barcode visitor gate passes'],
@@ -609,6 +626,15 @@ function syncRolesAndPermissions() {
       "INSERT OR IGNORE INTO system_config (key, value, description) VALUES ('admin_alert_email', 'binteaqeel2004@gmail.com', 'Destination email notified whenever a new visitor request is submitted')"
     )
     .run();
+
+  // Migrate any legacy HPSL branding/prefixes inside persisted Excel rows to Hub Plant / HUB
+  rawDb.prepare("UPDATE system_config SET value = REPLACE(value, 'HPSL', 'Hub Plant') WHERE value LIKE '%HPSL%'").run();
+  rawDb.prepare("UPDATE users SET employee_id = REPLACE(employee_id, 'HPSL-', 'HUB-'), email = REPLACE(email, 'hpsl-plant.', 'hub-plant.') WHERE employee_id LIKE '%HPSL%' OR email LIKE '%hpsl-plant.%'").run();
+  rawDb.prepare("UPDATE requests SET request_number = REPLACE(request_number, 'HPSL-VR-', 'HUB-VR-'), requestor_employee_id = REPLACE(requestor_employee_id, 'HPSL-', 'HUB-'), pass_code = REPLACE(pass_code, 'HPSL-PASS-', 'HUB-PASS-') WHERE request_number LIKE '%HPSL%' OR requestor_employee_id LIKE '%HPSL%' OR pass_code LIKE '%HPSL%'").run();
+  rawDb.prepare("UPDATE requests SET pass_code = REPLACE(pass_code, 'HPSL-', 'HUB-') WHERE pass_code LIKE '%HPSL-%'").run();
+  rawDb.prepare("UPDATE checkin_checkout SET qr_code_token = REPLACE(qr_code_token, 'HPSL-PASS-', 'HUB-PASS-'), barcode_value = REPLACE(barcode_value, 'HPSL', 'HUB') WHERE qr_code_token LIKE '%HPSL%' OR barcode_value LIKE '%HPSL%'").run();
+  rawDb.prepare("UPDATE notifications SET title = REPLACE(title, 'HPSL', 'Hub Plant'), message = REPLACE(REPLACE(message, 'HPSL-VR-', 'HUB-VR-'), 'HPSL', 'Hub Plant'), recipient_address = REPLACE(recipient_address, 'hpsl-plant.local', 'hub-plant.local') WHERE title LIKE '%HPSL%' OR message LIKE '%HPSL%' OR recipient_address LIKE '%hpsl-plant.local%'").run();
+  rawDb.prepare("UPDATE audit_logs SET entity_id = REPLACE(REPLACE(REPLACE(entity_id, 'HPSL-VR-', 'HUB-VR-'), 'HPSL-DB', 'HUB-DB'), 'hpsl_database.xlsx', 'hub_plant_database.xlsx'), details = REPLACE(REPLACE(details, 'HPSL-VR-', 'HUB-VR-'), 'HPSL', 'Hub Plant'), user_agent = REPLACE(user_agent, 'HPSL-Server', 'Hub-Plant-Server') WHERE entity_id LIKE '%HPSL%' OR entity_id LIKE '%hpsl%' OR details LIKE '%HPSL%' OR user_agent LIKE '%HPSL%'").run();
 }
 
 function seedDatabaseIfEmpty() {
@@ -623,7 +649,7 @@ function seedDatabaseIfEmpty() {
   // Seed System Config
   const insertConfig = db.prepare('INSERT OR IGNORE INTO system_config (key, value, description) VALUES (?, ?, ?)');
   const configs = [
-    ['plant_name', 'HPSL Industrial Complex — Site A', 'Official facility name printed on gate passes and reports'],
+    ['plant_name', 'Hub Plant Industrial Complex — Site A', 'Official facility name printed on gate passes and reports'],
     ['gate_identifier', 'MAIN-GATE-01', 'Primary security checkpoint identifier'],
     ['admin_alert_email', 'binteaqeel2004@gmail.com', 'Destination email notified whenever a new visitor request is submitted'],
     ['max_failed_logins', '5', 'Failed password attempts before temporary account lockout'],
@@ -701,11 +727,11 @@ function seedDatabaseIfEmpty() {
     )
   `);
 
-  const passToken = (suffix: string) => `HPSL-PASS-${today.replace(/-/g, '')}-${suffix}`;
+  const passToken = (suffix: string) => `HUB-PASS-${today.replace(/-/g, '')}-${suffix}`;
 
   const seedRequests = [
     [
-      'HPSL-VR-20261120-1001', today, '08:05', null, 'Plant Security Administrator', 'Process Engineering', 'HPSL-0001',
+      'HUB-VR-20261120-1001', today, '08:05', null, 'Plant Security Administrator', 'Process Engineering', 'HUB-0001',
       1, 'Muhammad Usman Khan', null, 'Bilal Ahmed', 'Siemens Pakistan Engineering', 'Lead Turbine Engineer',
       '0300-4129881', 'usman.khan@siemens-partner.local', '35202-4819203-1', '2030-08-14', 'Contractor',
       today, '09:00', today, '17:00', 'Steam turbine vibration diagnostics and governor calibration', 'Turbine Unit-2 Preventive Maintenance',
@@ -717,7 +743,7 @@ function seedDatabaseIfEmpty() {
       'Checked In', null, `${today}T08:25:00`, null, `${today}T08:30:00`, passToken('1001')
     ],
     [
-      'HPSL-VR-20261120-1002', today, '08:20', null, 'Plant Security Administrator', 'Process Engineering', 'HPSL-0001',
+      'HUB-VR-20261120-1002', today, '08:20', null, 'Plant Security Administrator', 'Process Engineering', 'HUB-0001',
       2, 'Zainab Tariq', null, 'Nadia Farooq', 'SGS Inspection Services', 'ISO Lead Auditor',
       '0321-8891204', 'zainab.tariq@sgs-audit.local', '35201-7721904-2', '2029-11-20', 'Auditor',
       today, '10:00', today, '16:00', 'Annual ISO 45001 Occupational Health & Safety Surveillance Audit', 'ISO 45001 Surveillance Audit',
@@ -729,7 +755,7 @@ function seedDatabaseIfEmpty() {
       'In Meeting', null, `${today}T08:40:00`, null, `${today}T08:45:00`, passToken('1002')
     ],
     [
-      'HPSL-VR-20261120-1003', today, '08:45', null, 'Plant Security Administrator', 'Utilities & Power Plant', 'HPSL-0001',
+      'HUB-VR-20261120-1003', today, '08:45', null, 'Plant Security Administrator', 'Utilities & Power Plant', 'HUB-0001',
       3, 'Faisal Mehmood', null, 'Bilal Ahmed', 'Atlas Industrial Logistics', 'Fleet Supervisor',
       '0333-2190443', 'faisal.m@atlaslogistics.local', '42101-9938122-5', '2031-03-11', 'Vendor',
       today, '11:30', today, '13:30', 'Delivery of high-pressure boiler feedwater valve assembly', 'Valve Spare Parts Delivery',
@@ -741,7 +767,7 @@ function seedDatabaseIfEmpty() {
       'Approved', null, `${today}T09:00:00`, null, `${today}T09:02:00`, passToken('1003')
     ],
     [
-      'HPSL-VR-20261120-1004', today, '09:10', null, 'Plant Security Administrator', 'Process Engineering', 'HPSL-0001',
+      'HUB-VR-20261120-1004', today, '09:10', null, 'Plant Security Administrator', 'Process Engineering', 'HUB-0001',
       4, 'Brig (R) Hamid Raza', null, 'Nadia Farooq', 'Provincial EPA Directorate', 'Chief Compliance Inspector',
       '0301-5519201', 'h.raza@epa-gov.local', '61101-3349182-7', '2028-06-30', 'Government Official',
       today, '13:00', today, '15:30', 'Stack emission and effluent treatment plant verification', 'Environmental Compliance Inspection',
@@ -753,7 +779,7 @@ function seedDatabaseIfEmpty() {
       'Submitted', null, null, null, null, null
     ],
     [
-      'HPSL-VR-20261120-1005', today, '09:20', null, 'Plant Security Administrator', 'Process Engineering', 'HPSL-0001',
+      'HUB-VR-20261120-1005', today, '09:20', null, 'Plant Security Administrator', 'Process Engineering', 'HUB-0001',
       5, 'Sanaullah Butt', null, 'Bilal Ahmed', 'Descon Automation Pvt Ltd', 'PLC Commissioning Specialist',
       '0345-6182930', 'sanaullah@descon-auto.local', '37405-6628190-3', '2027-01-19', 'Contractor',
       today, '12:00', today, '18:00', 'Emergency SCADA interlock firmware patch on Compressor Station', 'SCADA Interlock Update',
@@ -765,7 +791,7 @@ function seedDatabaseIfEmpty() {
       'Under Review', null, `${today}T09:25:00`, null, null, null
     ],
     [
-      'HPSL-VR-20261120-1006', today, '07:50', null, 'Plant Security Administrator', 'Utilities & Power Plant', 'HPSL-0001',
+      'HUB-VR-20261120-1006', today, '07:50', null, 'Plant Security Administrator', 'Utilities & Power Plant', 'HUB-0001',
       6, 'Imran Haider', null, 'Bilal Ahmed', 'PetroChem Supply Corp', 'Regional Account Director',
       '0300-9918273', 'imran.h@petrochem.local', '35202-1192837-9', '2030-05-02', 'Customer',
       today, '10:30', today, '12:30', 'Q4 feedstock supply contract alignment', 'Annual Supply Agreement Review',
@@ -777,7 +803,7 @@ function seedDatabaseIfEmpty() {
       'Visitor Arrived', null, `${today}T08:00:00`, null, `${today}T08:05:00`, passToken('1006')
     ],
     [
-      'HPSL-VR-20261119-0991', yesterday, '09:00', null, 'Plant Security Administrator', 'Process Engineering', 'HPSL-0001',
+      'HUB-VR-20261119-0991', yesterday, '09:00', null, 'Plant Security Administrator', 'Process Engineering', 'HUB-0001',
       7, 'Waqas Ali', null, 'Nadia Farooq', 'National Fire & Safety', 'Hydrant Technician',
       '0312-7748192', 'waqas@nfs.local', '34101-8837162-1', '2026-10-01', 'Vendor',
       yesterday, '10:00', yesterday, '16:00', 'Fire hydrant pressure testing across Tank Farm', 'Quarterly Hydrant Pressure Test',
@@ -789,7 +815,7 @@ function seedDatabaseIfEmpty() {
       'Rejected', null, `${yesterday}T09:15:00`, null, null, null
     ],
     [
-      'HPSL-VR-20261118-0974', twoDaysAgo, '08:30', null, 'Plant Security Administrator', 'Process Engineering', 'HPSL-0001',
+      'HUB-VR-20261118-0974', twoDaysAgo, '08:30', null, 'Plant Security Administrator', 'Process Engineering', 'HUB-0001',
       8, 'Farhan Javed', null, 'Bilal Ahmed', 'Engro Polymer Solutions', 'Supply Chain Manager',
       '0322-4410982', 'farhan.j@engropolymer.local', '35201-5543219-5', '2029-09-15', 'Customer',
       twoDaysAgo, '09:30', twoDaysAgo, '14:00', 'Bulk resin dispatch scheduling and packaging audit', 'Dispatch Operations Audit',
@@ -798,10 +824,10 @@ function seedDatabaseIfEmpty() {
       'Packaging & Dispatch', 'Building D-01', 'Ground Floor', 'Logistics Office', 0, 0, 1,
       1, 1, 0, 0,
       'Completed without incident.', 'Badge returned at Main Gate.', 'Departure confirmed by host.',
-      'Closed', null, `${twoDaysAgo}T08:40:00`, null, `${twoDaysAgo}T08:45:00`, `HPSL-PASS-${twoDaysAgo.replace(/-/g, '')}-0974`
+      'Closed', null, `${twoDaysAgo}T08:40:00`, null, `${twoDaysAgo}T08:45:00`, `HUB-PASS-${twoDaysAgo.replace(/-/g, '')}-0974`
     ],
     [
-      'HPSL-VR-20261119-0995', yesterday, '13:00', null, 'Plant Security Administrator', 'Utilities & Power Plant', 'HPSL-0001',
+      'HUB-VR-20261119-0995', yesterday, '13:00', null, 'Plant Security Administrator', 'Utilities & Power Plant', 'HUB-0001',
       1, 'Muhammad Usman Khan', null, 'Bilal Ahmed', 'Siemens Pakistan Engineering', 'Lead Turbine Engineer',
       '0300-4129881', 'usman.khan@siemens-partner.local', '35202-4819203-1', '2030-08-14', 'Contractor',
       yesterday, '14:00', yesterday, '17:00', 'Pre-maintenance walkdown for Unit-2', 'Turbine Walkdown',
@@ -810,10 +836,10 @@ function seedDatabaseIfEmpty() {
       'Power House & Turbine Hall', 'Building B-02', 'Ground Floor', 'Control Bay 2', 1, 1, 1,
       0, 1, 0, 0,
       '', 'Checked out cleanly.', 'Confirmed exit.',
-      'Checked Out', null, `${yesterday}T13:10:00`, null, `${yesterday}T13:12:00`, `HPSL-PASS-${yesterday.replace(/-/g, '')}-0995`
+      'Checked Out', null, `${yesterday}T13:10:00`, null, `${yesterday}T13:12:00`, `HUB-PASS-${yesterday.replace(/-/g, '')}-0995`
     ],
     [
-      'HPSL-VR-20261025-0812', lastMonth, '09:00', null, 'Plant Security Administrator', 'Process Engineering', 'HPSL-0001',
+      'HUB-VR-20261025-0812', lastMonth, '09:00', null, 'Plant Security Administrator', 'Process Engineering', 'HUB-0001',
       3, 'Faisal Mehmood', null, 'Bilal Ahmed', 'Atlas Industrial Logistics', 'Fleet Supervisor',
       '0333-2190443', 'faisal.m@atlaslogistics.local', '42101-9938122-5', '2031-03-11', 'Vendor',
       lastMonth, '10:00', lastMonth, '12:00', 'Catalyst drum delivery', 'Catalyst Delivery',
@@ -822,10 +848,10 @@ function seedDatabaseIfEmpty() {
       'Central Warehouse', 'Warehouse W-04', 'Ground Floor', 'Receiving Bay 1', 0, 0, 1,
       0, 0, 0, 0,
       'Approval expired without visitor arrival.', 'Auto-flagged as expired approval.', '',
-      'Approved', null, `${lastMonth}T09:10:00`, null, `${lastMonth}T09:12:00`, `HPSL-PASS-${lastMonth.replace(/-/g, '')}-0812`
+      'Approved', null, `${lastMonth}T09:10:00`, null, `${lastMonth}T09:12:00`, `HUB-PASS-${lastMonth.replace(/-/g, '')}-0812`
     ],
     [
-      'HPSL-VR-20261121-1010', tomorrow, '10:00', null, 'Plant Security Administrator', 'Process Engineering', 'HPSL-0001',
+      'HUB-VR-20261121-1010', tomorrow, '10:00', null, 'Plant Security Administrator', 'Process Engineering', 'HUB-0001',
       5, 'Sanaullah Butt', null, 'Bilal Ahmed', 'Descon Automation Pvt Ltd', 'PLC Commissioning Specialist',
       '0345-6182930', 'sanaullah@descon-auto.local', '37405-6628190-3', '2027-01-19', 'Contractor',
       tomorrow, '09:30', tomorrow, '16:30', 'Draft request for scheduled DCS backup testing', 'DCS Failover Drill',
@@ -853,22 +879,22 @@ function seedDatabaseIfEmpty() {
   `);
 
   insertCheckIn.run(
-    1, 1, 1, passToken('1001'), 'HPSL1001', 'GATE-B-041', 1,
+    1, 1, 1, passToken('1001'), 'HUB1001', 'GATE-B-041', 1,
     null, `${today}T09:04:00`, `${today}T09:04:00`, 1, `${today}T09:09:00`, null,
     0, null, null, null, null, null, 'CNIC original inspected. Hardhat & FR suit verified.'
   );
   insertCheckIn.run(
-    2, 2, 1, passToken('1002'), 'HPSL1002', 'GATE-A-019', 1,
+    2, 2, 1, passToken('1002'), 'HUB1002', 'GATE-A-019', 1,
     null, `${today}T09:52:00`, '', 1, `${today}T09:58:00`, null,
     0, null, null, null, null, null, 'Audit escort met visitor at Admin reception.'
   );
   insertCheckIn.run(
-    8, 8, 1, `HPSL-PASS-${twoDaysAgo.replace(/-/g, '')}-0974`, 'HPSL0974', 'GATE-A-004', 1,
+    8, 8, 1, `HUB-PASS-${twoDaysAgo.replace(/-/g, '')}-0974`, 'HUB0974', 'GATE-A-004', 1,
     null, `${twoDaysAgo}T09:28:00`, '', 1, `${twoDaysAgo}T09:32:00`, null,
     1, `${twoDaysAgo}T13:55:00`, null, null, `${twoDaysAgo}T14:04:00`, '', 'Badge returned.'
   );
   insertCheckIn.run(
-    9, 1, 1, `HPSL-PASS-${yesterday.replace(/-/g, '')}-0995`, 'HPSL0995', 'GATE-B-038', 1,
+    9, 1, 1, `HUB-PASS-${yesterday.replace(/-/g, '')}-0995`, 'HUB0995', 'GATE-B-038', 1,
     null, `${yesterday}T14:02:00`, `${yesterday}T14:02:00`, 1, `${yesterday}T14:06:00`, null,
     1, `${yesterday}T17:02:00`, null, null, `${yesterday}T17:10:00`, `${yesterday}T17:10:00`, 'Vehicle inspected on exit.'
   );
@@ -879,23 +905,23 @@ function seedDatabaseIfEmpty() {
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
   insertNotif.run(null, 'SECURITY_ADMIN', 1, 'LOCAL', 'VISITOR_ARRIVAL', 'Visitor Checked In: Muhammad Usman Khan', 'Siemens Pakistan Engineering visitor checked in at Main Gate for Turbine Unit-2 Preventive Maintenance.', 'binteaqeel2004@gmail.com', 'SENT', 0);
-  insertNotif.run(null, 'SECURITY_OFFICER', 4, 'LOCAL', 'NEW_REQUEST', 'Emergency Priority Request Submitted', 'HPSL-VR-20261120-1004 (Provincial EPA Directorate) requires immediate security review.', 'gate-security@hpsl-plant.local', 'SENT', 0);
+  insertNotif.run(null, 'SECURITY_OFFICER', 4, 'LOCAL', 'NEW_REQUEST', 'Emergency Priority Request Submitted', 'HUB-VR-20261120-1004 (Provincial EPA Directorate) requires immediate security review.', 'gate-security@hub-plant.local', 'SENT', 0);
   insertNotif.run(null, 'HOST_EMPLOYEE', 6, 'LOCAL', 'VISITOR_ARRIVED_GATE', 'Visitor Waiting at Gate: Imran Haider', 'PetroChem Supply Corp visitor has arrived at Gate 1 Reception for Boardroom 301.', '', 'SENT', 0);
-  insertNotif.run(null, 'DEPT_REQUESTOR', 7, 'EMAIL', 'REQUEST_REJECTED', 'Visitor Request Rejected: Waqas Ali', 'Request HPSL-VR-20261119-0991 rejected due to expired CNIC (2026-10-01).', '', 'SENT', 1);
+  insertNotif.run(null, 'DEPT_REQUESTOR', 7, 'EMAIL', 'REQUEST_REJECTED', 'Visitor Request Rejected: Waqas Ali', 'Request HUB-VR-20261119-0991 rejected due to expired CNIC (2026-10-01).', '', 'SENT', 1);
 
   // Seed Audit Logs
   const insertAudit = db.prepare(`
     INSERT INTO audit_logs (user_id, username, role_code, action, entity_type, entity_id, details, ip_address, user_agent)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
-  insertAudit.run(null, 'system', 'SECURITY_ADMIN', 'SYSTEM_INIT', 'SYSTEM', 'HPSL-DB', 'Initialized Excel-backed database schema, RBAC roles, and Admin-only account provisioning policy.', '127.0.0.1', 'HPSL-Server');
+  insertAudit.run(null, 'system', 'SECURITY_ADMIN', 'SYSTEM_INIT', 'SYSTEM', 'HUB-DB', 'Initialized Excel-backed database schema, RBAC roles, and Admin-only account provisioning policy.', '127.0.0.1', 'Hub-Plant-Server');
 }
 
 export async function createDatabaseBackup(label = 'manual'): Promise<{ fileName: string; filePath: string; sizeBytes: number }> {
   flushExcelNow();
   const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
   const safeLabel = label.replace(/[^a-zA-Z0-9_-]/g, '');
-  const fileName = `hpsl_backup_${safeLabel}_${stamp}.xlsx`;
+  const fileName = `hub_plant_backup_${safeLabel}_${stamp}.xlsx`;
   const filePath = path.join(BACKUP_DIR, fileName);
   fs.copyFileSync(EXCEL_DB_PATH, filePath);
   const stat = fs.statSync(filePath);
@@ -904,7 +930,7 @@ export async function createDatabaseBackup(label = 'manual'): Promise<{ fileName
 
 export async function ensureDailyAutoBackup() {
   const todayStr = new Date().toISOString().slice(0, 10);
-  const prefix = `hpsl_backup_daily_${todayStr}`;
+  const prefix = `hub_plant_backup_daily_${todayStr}`;
   const files = fs.readdirSync(BACKUP_DIR);
   const alreadyDone = files.some((f) => f.startsWith(prefix));
   if (!alreadyDone) {

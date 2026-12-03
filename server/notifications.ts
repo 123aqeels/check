@@ -165,7 +165,7 @@ export function dispatchLifecycleNotifications(input: DispatchInput) {
     insert.run(null, 'SITE_MANAGER', input.requestId, 'LOCAL', input.eventType, tpl.title, tpl.body, '', 'SENT');
   }
   if (tpl.notifySecurity) {
-    insert.run(null, 'SECURITY_OFFICER', input.requestId, 'LOCAL', input.eventType, tpl.title, tpl.body, 'gate-security@hpsl-plant.local', 'SENT');
+    insert.run(null, 'SECURITY_OFFICER', input.requestId, 'LOCAL', input.eventType, tpl.title, tpl.body, 'gate-security@hub-plant.local', 'SENT');
   }
   if (tpl.notifyHost) {
     insert.run(hostRow?.id ?? null, 'HOST_EMPLOYEE', input.requestId, 'LOCAL', input.eventType, tpl.title, tpl.body, hostRow?.email || '', 'SENT');

@@ -113,12 +113,12 @@ export const AppShell: React.FC<AppShellProps> = ({
           <div className="flex items-center gap-2.5 min-w-0">
             <img
               src="/src/assets/images/hpsl_security_emblem_1795166148541.jpg"
-              alt="HPSL Emblem"
+              alt="Hub Plant Emblem"
               referrerPolicy="no-referrer"
               className="w-8 h-8 rounded-md object-cover border border-amber-500/40 shrink-0"
             />
             <span className="font-display font-bold text-base tracking-tight text-slate-900 dark:text-white truncate">
-              HPSL GateGuard
+              Hub Plant GateGuard
             </span>
           </div>
           <button
@@ -214,7 +214,7 @@ export const AppShell: React.FC<AppShellProps> = ({
               <Menu className="w-4 h-4" />
             </button>
             <div className="flex items-center gap-2 text-sm whitespace-nowrap truncate">
-              <span className="text-slate-500 dark:text-slate-400 hidden sm:inline">HPSL Site A</span>
+              <span className="text-slate-500 dark:text-slate-400 hidden sm:inline">Hub Plant Site A</span>
               <span className="text-slate-400 hidden sm:inline">/</span>
               <span className="font-semibold text-slate-900 dark:text-white truncate">
                 {activeNavLabel}

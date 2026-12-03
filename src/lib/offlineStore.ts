@@ -1,10 +1,10 @@
 import type { AnalyticsData, VisitorRequest } from '../types';
 import { apiFetch } from './apiClient';
 
-const DRAFT_STORAGE_KEY = 'hpsl_request_draft_v1';
-const CACHE_REQUESTS_KEY = 'hpsl_cached_requests_v1';
-const CACHE_ANALYTICS_KEY = 'hpsl_cached_analytics_v1';
-const OFFLINE_QUEUE_KEY = 'hpsl_offline_mutation_queue_v1';
+const DRAFT_STORAGE_KEY = 'hub_plant_request_draft_v1';
+const CACHE_REQUESTS_KEY = 'hub_plant_cached_requests_v1';
+const CACHE_ANALYTICS_KEY = 'hub_plant_cached_analytics_v1';
+const OFFLINE_QUEUE_KEY = 'hub_plant_offline_mutation_queue_v1';
 
 export interface OfflineQueueItem {
   offlineId: string;

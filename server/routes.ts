@@ -59,11 +59,11 @@ const VALID_STATUSES = new Set([
 function generateRequestNumber(): string {
   const datePart = new Date().toISOString().slice(0, 10).replace(/-/g, '');
   const randPart = String(Math.floor(1000 + Math.random() * 9000));
-  return `HPSL-VR-${datePart}-${randPart}`;
+  return `HUB-VR-${datePart}-${randPart}`;
 }
 
 function generatePassCode(): string {
-  return `HPSL-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
+  return `HUB-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
 }
 
 function validateRequestPayload(body: Record<string, unknown>, isDraft: boolean): string | null {
@@ -123,7 +123,7 @@ export function createApiRouter() {
 
   // Health check for offline/online detection
   router.get('/health', (_req, res) => {
-    res.json({ status: 'ok', service: 'HPSL-Security-Server', timestamp: new Date().toISOString() });
+    res.json({ status: 'ok', service: 'Hub-Plant-Security-Server', timestamp: new Date().toISOString() });
   });
 
   // ---------------- AUTH ROUTES ----------------
@@ -870,8 +870,8 @@ export function createApiRouter() {
         return;
       }
     } else if (status === 'Rejected') {
-      if (!isSiteManager && !isSecurityOfficer) {
-        res.status(403).json({ error: 'Only Site Manager or Security Officer can reject requests.' });
+      if (!isSiteManager) {
+        res.status(403).json({ error: 'Only Site Manager can reject requests.' });
         return;
       }
     } else if (status === 'Under Review') {
@@ -1046,6 +1046,10 @@ export function createApiRouter() {
     }
     if (!['approve', 'reject'].includes(String(action))) {
       res.status(400).json({ error: 'Unsupported bulk action.' });
+      return;
+    }
+    if (String(action) === 'reject' && !isSiteManager) {
+      res.status(403).json({ error: 'Only Site Manager can reject requests.' });
       return;
     }
 
@@ -1664,15 +1668,9 @@ export function createApiRouter() {
 
     const cleanCnic = String(cnic || '').trim();
     const cleanPhone = String(phone || '').trim();
-    if (roleRow.code === 'DEPT_REQUESTOR') {
-      if (!cleanCnic) {
-        res.status(400).json({ error: 'CNIC is required when registering a Requester account.' });
-        return;
-      }
-      if (!cleanPhone) {
-        res.status(400).json({ error: 'Contact number is required when registering a Requester account.' });
-        return;
-      }
+    if (roleRow.code === 'DEPT_REQUESTOR' && !cleanPhone) {
+      res.status(400).json({ error: 'Contact number is required when registering a Requester account.' });
+      return;
     }
     if (cleanCnic && !CNIC_REGEX.test(cleanCnic)) {
       res.status(400).json({ error: 'CNIC must match format XXXXX-XXXXXXX-X.' });
@@ -1681,7 +1679,7 @@ export function createApiRouter() {
 
     const resolvedEmpId = String(employee_id || '').trim()
       ? String(employee_id).trim().toUpperCase()
-      : `HPSL-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+      : `HUB-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
 
     const dup = db
       .prepare('SELECT username, email, employee_id FROM users WHERE lower(username) = ? OR lower(email) = ? OR upper(employee_id) = ?')
@@ -1852,6 +1850,74 @@ export function createApiRouter() {
     res.json({ ok: true });
   });
 
+  router.delete('/users/:id', requireAuth, requirePermission('admin:users'), (req: AuthedRequest, res: Response) => {
+    if (req.user?.role_code !== 'SECURITY_ADMIN') {
+      res.status(403).json({ error: 'Only Administrators are permitted to delete user accounts.' });
+      return;
+    }
+
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'Invalid user ID.' });
+      return;
+    }
+
+    const targetUser = db.prepare(`
+      SELECT u.id, u.username, u.full_name, u.employee_id, r.code as role_code, r.name as role_name
+      FROM users u
+      JOIN roles r ON r.id = u.role_id
+      WHERE u.id = ?
+    `).get(id) as
+      | { id: number; username: string; full_name: string; employee_id: string; role_code: string; role_name: string }
+      | undefined;
+
+    if (!targetUser) {
+      res.status(404).json({ error: 'User account not found.' });
+      return;
+    }
+
+    if (targetUser.id === req.user.id || targetUser.username.toLowerCase() === 'admin') {
+      res.status(400).json({ error: 'Primary Admin or currently signed-in Admin account cannot be deleted.' });
+      return;
+    }
+
+    if (targetUser.role_code === 'SECURITY_ADMIN') {
+      const otherAdmins = (
+        db.prepare(`
+          SELECT COUNT(*) as c
+          FROM users u
+          JOIN roles r ON r.id = u.role_id
+          WHERE r.code = 'SECURITY_ADMIN' AND u.id != ?
+        `).get(id) as { c: number }
+      ).c;
+      if (otherAdmins === 0) {
+        res.status(400).json({ error: 'Cannot delete the last remaining Administrator account.' });
+        return;
+      }
+    }
+
+    try {
+      const deleteTx = db.transaction(() => {
+        db.prepare('DELETE FROM user_sessions WHERE user_id = ?').run(id);
+        db.prepare('DELETE FROM users WHERE id = ?').run(id);
+      });
+      deleteTx();
+
+      logAudit({
+        user: req.user,
+        action: 'DELETE_USER',
+        entityType: 'USER',
+        entityId: String(id),
+        details: `Admin deleted account @${targetUser.username} (${targetUser.employee_id}, ${targetUser.role_name})`,
+        req,
+      });
+
+      res.json({ ok: true, deletedUsername: targetUser.username });
+    } catch (err) {
+      res.status(409).json({ error: `Unable to delete user account: ${(err as Error).message}` });
+    }
+  });
+
   // ---------------- ADMIN: AUDIT & LOGIN HISTORY ----------------
   router.get('/audit-logs', requireAuth, requirePermission('admin:audit'), (_req: AuthedRequest, res: Response) => {
     const logs = db.prepare('SELECT * FROM audit_logs ORDER BY id DESC LIMIT 200').all();
@@ -1912,7 +1978,7 @@ export function createApiRouter() {
   router.get('/excel/download', requireAuth, requirePermission('admin:backup'), (req: AuthedRequest, res: Response) => {
     const buffer = getExcelDownloadBuffer();
     const dateStamp = new Date().toISOString().slice(0, 10);
-    const filename = `hpsl_database_${dateStamp}.xlsx`;
+    const filename = `hub_plant_database_${dateStamp}.xlsx`;
     logAudit({
       user: req.user,
       action: 'DOWNLOAD_EXCEL_DB',
@@ -1933,7 +1999,7 @@ export function createApiRouter() {
         user: req.user,
         action: 'RELOAD_EXCEL_DB',
         entityType: 'DATABASE',
-        entityId: 'hpsl_database.xlsx',
+        entityId: 'hub_plant_database.xlsx',
         details: `Reloaded ${result.totalRowsLoaded} rows across ${result.loadedSheets.length} sheets from Excel disk file`,
         req,
       });

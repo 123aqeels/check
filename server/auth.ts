@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import type { CookieOptions, NextFunction, Request, Response } from 'express';
 import { db, hashPassword, IS_SERVERLESS, verifyPassword } from './db';
 
-const SESSION_COOKIE_NAME = 'hpsl_session';
+const SESSION_COOKIE_NAME = 'hub_plant_session';
 const SESSION_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
 const SESSION_TTL_HOURS = 12;
 const REVOKED_SESSIONS = new Set<string>();
@@ -345,7 +345,7 @@ export function bootstrapInitialAdmin(
   const insertRes = db
     .prepare(`
       INSERT INTO users (employee_id, username, full_name, cnic, email, department, phone, role_id, can_approve, password_hash, password_salt)
-      VALUES ('HPSL-0001', ?, ?, '', ?, 'Plant Security HQ', ?, ?, 0, ?, ?)
+      VALUES ('HUB-0001', ?, ?, '', ?, 'Plant Security HQ', ?, ?, 0, ?, ?)
     `)
     .run(username, fullName, email, phone, adminRole.id, hash, salt);
 
@@ -473,7 +473,7 @@ export function requireAuth(req: AuthedRequest, res: Response, next: NextFunctio
     typeof authHeader === 'string' && authHeader.toLowerCase().startsWith('bearer ')
       ? authHeader.slice(7).trim()
       : null;
-  const cookieVal = bearerToken || req.cookies?.[SESSION_COOKIE_NAME] || req.headers['x-hpsl-session'];
+  const cookieVal = bearerToken || req.cookies?.[SESSION_COOKIE_NAME] || req.headers['x-hub-plant-session'];
   if (!cookieVal || typeof cookieVal !== 'string') {
     res.status(401).json({ error: 'Authentication required.' });
     return;

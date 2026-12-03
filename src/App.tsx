@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { AccountSettingsModal } from './components/AccountSettingsModal';
 import { AdminConsoleView } from './components/AdminConsoleView';
 import { AppShell, type NavTab } from './components/AppShell';
 import { ArchitectureDocsView } from './components/ArchitectureDocsView';
@@ -6,7 +7,6 @@ import { DashboardView } from './components/DashboardView';
 import { GateCheckInView } from './components/GateCheckInView';
 import { HostPortalView } from './components/HostPortalView';
 import { LoginView } from './components/LoginView';
-import { ReportsView } from './components/ReportsView';
 import { RequestFormModal } from './components/RequestFormModal';
 import { RequestsListView } from './components/RequestsListView';
 import { useOnlineStatus } from './hooks/useOnlineStatus';
@@ -39,6 +39,7 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<NavTab>('dashboard');
   const [globalSearch, setGlobalSearch] = useState('');
   const [newRequestOpen, setNewRequestOpen] = useState(false);
+  const [accountSettingsOpen, setAccountSettingsOpen] = useState(false);
 
   const [requests, setRequests] = useState<VisitorRequest[]>(() => getCachedRequests());
   const [analytics, setAnalytics] = useState<AnalyticsData | null>(() => getCachedAnalytics());
@@ -99,7 +100,6 @@ export default function App() {
         setHosts(h.hosts || []);
       }
     } catch {
-      // Fallback gracefully to cached offline data
       setRequests(getCachedRequests());
       setAnalytics(getCachedAnalytics());
     } finally {
@@ -132,6 +132,20 @@ export default function App() {
     }, 25000);
     return () => clearInterval(interval);
   }, [user, refreshData]);
+
+  // Refresh hosts list when opening RequestFormModal so newly added hosts appear immediately
+  const handleOpenNewRequest = async () => {
+    setNewRequestOpen(true);
+    try {
+      const hostRes = await apiFetch('/api/hosts');
+      if (hostRes.ok) {
+        const h = await hostRes.json();
+        setHosts(h.hosts || []);
+      }
+    } catch {
+      // keep cached hosts
+    }
+  };
 
   // Auto-sync offline queue when connectivity returns
   const handleSyncNow = useCallback(async () => {
@@ -200,7 +214,7 @@ export default function App() {
         onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
         onLoginSuccess={(loggedInUser) => {
           setUser(loggedInUser);
-          setActiveTab(loggedInUser.role_code === 'HOST_EMPLOYEE' ? 'host' : 'dashboard');
+          setActiveTab('dashboard');
         }}
       />
     );
@@ -213,7 +227,8 @@ export default function App() {
       onSelectTab={setActiveTab}
       globalSearch={globalSearch}
       onGlobalSearchChange={setGlobalSearch}
-      onOpenNewRequest={() => setNewRequestOpen(true)}
+      onOpenNewRequest={handleOpenNewRequest}
+      onOpenAccountSettings={() => setAccountSettingsOpen(true)}
       onLogout={handleLogout}
       theme={theme}
       onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
@@ -270,21 +285,17 @@ export default function App() {
         />
       )}
 
-      {activeTab === 'host' &&
-        (user.permissions.includes('host:confirm') || user.role_code === 'SECURITY_ADMIN') && (
-          <HostPortalView
-            user={user}
-            requests={requests}
-            isOnline={isOnline}
-            onRefresh={() => {
-              setPendingSyncCount(getOfflineQueue().length);
-              void refreshData();
-            }}
-          />
-        )}
-
-      {activeTab === 'reports' && user.permissions.includes('reports:view') && (
-        <ReportsView user={user} requests={requests} />
+      {activeTab === 'host' && user.permissions.includes('host:confirm') && (
+        <HostPortalView
+          user={user}
+          requests={requests}
+          analytics={analytics}
+          isOnline={isOnline}
+          onRefresh={() => {
+            setPendingSyncCount(getOfflineQueue().length);
+            void refreshData();
+          }}
+        />
       )}
 
       {activeTab === 'admin' &&
@@ -296,10 +307,7 @@ export default function App() {
       {activeTab === 'docs' && <ArchitectureDocsView />}
 
       {((activeTab === 'gate' && !user.permissions.includes('gate:checkin')) ||
-        (activeTab === 'host' &&
-          !user.permissions.includes('host:confirm') &&
-          user.role_code !== 'SECURITY_ADMIN') ||
-        (activeTab === 'reports' && !user.permissions.includes('reports:view')) ||
+        (activeTab === 'host' && !user.permissions.includes('host:confirm')) ||
         (activeTab === 'admin' &&
           !user.permissions.includes('admin:users') &&
           !user.permissions.includes('admin:audit') &&
@@ -321,9 +329,19 @@ export default function App() {
           if (offlineQueued) {
             showToast('Offline Mode: Request saved locally and queued for automatic synchronization.');
           } else {
-            showToast('Visitor request saved and notifications dispatched.');
+            showToast('Visitor request submitted and saved to Excel database.');
             void refreshData();
           }
+        }}
+      />
+
+      <AccountSettingsModal
+        isOpen={accountSettingsOpen}
+        onClose={() => setAccountSettingsOpen(false)}
+        user={user}
+        onUpdated={(updatedUser) => {
+          setUser(updatedUser);
+          showToast('Account ID / password updated successfully.');
         }}
       />
     </AppShell>

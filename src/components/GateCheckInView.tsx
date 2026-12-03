@@ -28,7 +28,7 @@ export const GateCheckInView: React.FC<GateCheckInViewProps> = ({
   onRefresh,
 }) => {
   const gateEligible = requests.filter((r) =>
-    ['Approved', 'Visitor Arrived', 'Checked In', 'In Meeting', 'Checked Out'].includes(r.status)
+    ['Security Officer Approved', 'Approved', 'Visitor Arrived', 'Checked In', 'In Meeting', 'Checked Out'].includes(r.status)
   );
 
   const [selectedId, setSelectedId] = useState<number | null>(
@@ -456,7 +456,7 @@ export const GateCheckInView: React.FC<GateCheckInViewProps> = ({
 
                 {/* Action Buttons */}
                 <div className="flex flex-wrap items-center gap-3 pt-2 border-t border-slate-200 dark:border-slate-800">
-                  {['Approved', 'Visitor Arrived'].includes(activeReq.status) && (
+                  {['Security Officer Approved', 'Approved', 'Visitor Arrived'].includes(activeReq.status) && (
                     <button
                       type="button"
                       onClick={handleCheckIn}

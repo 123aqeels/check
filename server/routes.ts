@@ -4,9 +4,11 @@ import path from 'node:path';
 import express, { type Response } from 'express';
 import {
   authenticateCredentials,
+  bootstrapInitialAdmin,
+  changeOwnCredentials,
   clearSessionCookie,
+  getBootstrapStatus,
   logAudit,
-  registerUserAccount,
   requireAuth,
   requirePermission,
   revokeSessionToken,
@@ -24,6 +26,7 @@ import {
   importExcelWorkbook,
   reloadFromExcelDisk,
 } from './db';
+import { EXCEL_TABLES } from './excelDb';
 import { dispatchLifecycleNotifications } from './notifications';
 
 const CNIC_REGEX = /^\d{5}-\d{7}-\d$/;
@@ -42,6 +45,8 @@ const VALID_STATUSES = new Set([
   'Draft',
   'Submitted',
   'Under Review',
+  'Site Manager Approved',
+  'Security Officer Approved',
   'Approved',
   'Rejected',
   'Visitor Arrived',
@@ -64,19 +69,17 @@ function generatePassCode(): string {
 function validateRequestPayload(body: Record<string, unknown>, isDraft: boolean): string | null {
   if (!isDraft) {
     const requiredFields: [string, string][] = [
-      ['visitor_name', 'Visitor Name'],
-      ['visitor_host_name', 'Visitor Host Name'],
+      ['entry_date', 'Entry Date'],
+      ['department', 'Department'],
+      ['visitor_name', 'Visitor Full Name'],
+      ['visitor_host_name', 'Host Employee'],
       ['visitor_company_name', 'Visitor Company Name'],
-      ['visitor_contact_number', 'Visitor Contact Number'],
+      ['visitor_contact_number', 'Contact Number'],
       ['cnic_number', 'CNIC Number'],
-      ['cnic_expiry_date', 'CNIC Expiry Date'],
-      ['arrival_date', 'Arrival Date'],
-      ['arrival_time', 'Arrival Time'],
-      ['departure_date', 'Departure Date'],
-      ['departure_time', 'Departure Time'],
-      ['purpose_of_visit', 'Purpose of Visit'],
+      ['arrival_date', 'Visitor Date In'],
+      ['departure_date', 'Visitor Date Out'],
       ['meeting_subject', 'Meeting Subject'],
-      ['visiting_area', 'Designated Visiting Area'],
+      ['visiting_area', 'Visiting Area'],
       ['building', 'Building'],
     ];
     for (const [key, label] of requiredFields) {
@@ -99,7 +102,7 @@ function validateRequestPayload(body: Record<string, unknown>, isDraft: boolean)
   const arrivalDate = String(body.arrival_date || '');
   const departureDate = String(body.departure_date || '');
   if (arrivalDate && departureDate && departureDate < arrivalDate) {
-    return 'Departure date cannot be earlier than arrival date.';
+    return 'Visitor Date Out cannot be earlier than Visitor Date In.';
   }
 
   const visitorType = String(body.visitor_type || 'Contractor');
@@ -139,37 +142,28 @@ export function createApiRouter() {
     res.json({ user: result.user, token: result.signedCookie });
   });
 
-  router.post('/auth/signup', (req, res) => {
+  router.get('/auth/bootstrap-status', (_req, res) => {
+    res.json(getBootstrapStatus());
+  });
+
+  router.post('/auth/bootstrap-admin', (req, res) => {
     const body = req.body || {};
-    const { employee_id, username, full_name, email, department, phone, role_code, password } = body;
-    if (!employee_id || !username || !full_name || !email || !department || !password) {
-      res.status(400).json({ error: 'All required employee registration fields must be filled.' });
-      return;
-    }
-    const result = registerUserAccount(
+    const result = bootstrapInitialAdmin(
       {
-        employee_id: String(employee_id),
-        username: String(username),
-        full_name: String(full_name),
-        email: String(email),
-        department: String(department),
-        phone: phone ? String(phone) : '',
-        role_code: role_code ? String(role_code) : 'DEPT_REQUESTOR',
-        password: String(password),
+        full_name: String(body.full_name || ''),
+        username: String(body.username || ''),
+        email: String(body.email || ''),
+        phone: body.phone ? String(body.phone) : '',
+        password: String(body.password || ''),
       },
       req
     );
-    if (!result.ok) {
-      res.status(400).json({ error: result.error || 'Registration failed.' });
+    if (!result.ok || !result.user || !result.signedCookie) {
+      res.status(400).json({ error: result.error || 'Admin setup failed.' });
       return;
     }
-    res.status(201).json({
-      ok: true,
-      username: result.username,
-      role_code: result.role_code,
-      role_name: result.role_name,
-      message: 'Account registered. Please sign in with your credentials.',
-    });
+    setSessionCookie(res, result.signedCookie, req);
+    res.status(201).json({ user: result.user, token: result.signedCookie });
   });
 
   router.post('/auth/logout', requireAuth, (req: AuthedRequest, res: Response) => {
@@ -193,12 +187,30 @@ export function createApiRouter() {
     res.json({ user: req.user, token: req.sessionToken });
   });
 
+  router.post('/auth/change-credentials', requireAuth, (req: AuthedRequest, res: Response) => {
+    const { current_password, new_username, new_password } = req.body || {};
+    const result = changeOwnCredentials(
+      req.user!.id,
+      {
+        current_password: String(current_password || ''),
+        new_username: new_username ? String(new_username) : undefined,
+        new_password: new_password ? String(new_password) : undefined,
+      },
+      req
+    );
+    if (!result.ok) {
+      res.status(400).json({ error: result.error || 'Failed to update credentials.' });
+      return;
+    }
+    res.json({ ok: true, user: result.user });
+  });
+
   router.get('/hosts', requireAuth, (_req: AuthedRequest, res: Response) => {
     const hosts = db.prepare(`
       SELECT u.id, u.employee_id, u.full_name, u.department, u.email, u.phone, r.code as role_code
       FROM users u
       JOIN roles r ON r.id = u.role_id
-      WHERE u.is_active = 1
+      WHERE u.is_active = 1 AND r.code = 'HOST_EMPLOYEE'
       ORDER BY u.full_name ASC
     `).all();
     res.json({ hosts });
@@ -257,8 +269,8 @@ export function createApiRouter() {
 
     // RBAC scope
     if (user.role_code === 'DEPT_REQUESTOR') {
-      where.push('(r.requestor_user_id = ? OR r.department = ?)');
-      params.push(user.id, user.department);
+      where.push('r.requestor_user_id = ?');
+      params.push(user.id);
     } else if (user.role_code === 'HOST_EMPLOYEE') {
       where.push('(r.visitor_host_user_id = ? OR lower(r.visitor_host_name) = lower(?) OR r.requestor_user_id = ?)');
       params.push(user.id, user.full_name, user.id);
@@ -310,11 +322,13 @@ export function createApiRouter() {
 
     const rows = db.prepare(`
       SELECT r.*,
+        h.email as host_email, h.phone as host_phone, h.department as host_department, h.employee_id as host_employee_id,
         c.id as checkin_id, c.cnic_verified, c.qr_code_token, c.barcode_value, c.badge_number,
         c.badge_printed, c.captured_photo, c.digital_signature, c.check_in_time, c.check_out_time,
         c.host_arrival_confirmed, c.host_arrival_confirmed_at, c.host_departure_confirmed, c.host_departure_confirmed_at,
         c.gate_notes
       FROM requests r
+      LEFT JOIN users h ON h.id = r.visitor_host_user_id
       LEFT JOIN checkin_checkout c ON c.request_id = r.id
       WHERE ${whereSql}
       ORDER BY r.created_at DESC, r.id DESC
@@ -335,11 +349,13 @@ export function createApiRouter() {
     const user = req.user!;
     const requestRow = db.prepare(`
       SELECT r.*,
+        h.email as host_email, h.phone as host_phone, h.department as host_department, h.employee_id as host_employee_id,
         c.id as checkin_id, c.cnic_verified, c.qr_code_token, c.barcode_value, c.badge_number,
         c.badge_printed, c.captured_photo, c.digital_signature, c.check_in_time, c.check_out_time,
         c.host_arrival_confirmed, c.host_arrival_confirmed_at, c.host_departure_confirmed, c.host_departure_confirmed_at,
         c.gate_notes
       FROM requests r
+      LEFT JOIN users h ON h.id = r.visitor_host_user_id
       LEFT JOIN checkin_checkout c ON c.request_id = r.id
       WHERE r.id = ?
     `).get(id) as Record<string, unknown> | undefined;
@@ -351,8 +367,7 @@ export function createApiRouter() {
 
     if (!user.permissions.includes('requests:view_all')) {
       const isDeptMatch =
-        user.role_code === 'DEPT_REQUESTOR' &&
-        (requestRow.requestor_user_id === user.id || requestRow.department === user.department);
+        user.role_code === 'DEPT_REQUESTOR' && requestRow.requestor_user_id === user.id;
       const isHostMatch =
         user.role_code === 'HOST_EMPLOYEE' &&
         (requestRow.visitor_host_user_id === user.id ||
@@ -392,7 +407,21 @@ export function createApiRouter() {
       }
     }
 
-    const validationError = validateRequestPayload(body, isDraft);
+    // Resolve registered host employee if selected by ID
+    let resolvedHostId: number | null = body.visitor_host_user_id ? Number(body.visitor_host_user_id) : null;
+    let resolvedHostName = String(body.visitor_host_name || '').trim();
+    if (resolvedHostId) {
+      const hostRow = db
+        .prepare("SELECT u.id, u.full_name FROM users u JOIN roles r ON r.id = u.role_id WHERE u.id = ? AND u.is_active = 1 AND r.code = 'HOST_EMPLOYEE'")
+        .get(resolvedHostId) as { id: number; full_name: string } | undefined;
+      if (!hostRow) {
+        res.status(400).json({ error: 'Selected host employee must be a registered, active Host account.' });
+        return;
+      }
+      resolvedHostName = hostRow.full_name;
+    }
+
+    const validationError = validateRequestPayload({ ...body, visitor_host_name: resolvedHostName }, isDraft);
     if (validationError) {
       res.status(400).json({ error: validationError });
       return;
@@ -436,7 +465,7 @@ export function createApiRouter() {
           WHERE id = ?
         `).run(
           String(body.visitor_name).trim(),
-          String(body.cnic_expiry_date || '2030-01-01'),
+          String(body.cnic_expiry_date || '2099-12-31'),
           String(body.visitor_company_name || 'External'),
           String(body.visitor_designation || ''),
           String(body.visitor_contact_number || ''),
@@ -451,7 +480,7 @@ export function createApiRouter() {
         `).run(
           String(body.visitor_name).trim(),
           cnic,
-          String(body.cnic_expiry_date || '2030-01-01'),
+          String(body.cnic_expiry_date || '2099-12-31'),
           String(body.visitor_company_name || 'External'),
           String(body.visitor_designation || ''),
           String(body.visitor_contact_number || ''),
@@ -475,7 +504,7 @@ export function createApiRouter() {
           VALUES (?, ?, ?, ?, ?)
         `).run(
           vehicleNumber,
-          String(body.vehicle_type || 'Sedan'),
+          String(body.vehicle_type || 'Vehicle'),
           String(body.vehicle_company || body.visitor_company_name || ''),
           String(body.driver_name || ''),
           String(body.driver_cnic || '')
@@ -488,6 +517,7 @@ export function createApiRouter() {
     const nowIso = new Date().toISOString();
     const entryDate = String(body.entry_date || nowIso.slice(0, 10));
     const entryTime = String(body.entry_time || nowIso.slice(11, 16));
+    const meetingSubject = String(body.meeting_subject || '').trim();
 
     const result = db.prepare(`
       INSERT INTO requests (
@@ -521,14 +551,14 @@ export function createApiRouter() {
       String(body.requestor_employee_id || user.employee_id),
       visitorId,
       String(body.visitor_name || 'Draft Visitor').trim(),
-      body.visitor_host_user_id ? Number(body.visitor_host_user_id) : null,
-      String(body.visitor_host_name || '').trim(),
+      resolvedHostId,
+      resolvedHostName,
       String(body.visitor_company_name || '').trim(),
       String(body.visitor_designation || '').trim(),
       String(body.visitor_contact_number || '').trim(),
       String(body.visitor_email || '').trim(),
       cnic || '00000-0000000-0',
-      String(body.cnic_expiry_date || '2030-01-01'),
+      String(body.cnic_expiry_date || '2099-12-31'),
       body.cnic_scan_data ? String(body.cnic_scan_data) : null,
       body.visitor_photo_data ? String(body.visitor_photo_data) : null,
       String(body.visitor_type || 'Contractor'),
@@ -536,10 +566,10 @@ export function createApiRouter() {
       String(body.arrival_time || '09:00'),
       String(body.departure_date || arrivalDate),
       String(body.departure_time || '17:00'),
-      String(body.purpose_of_visit || ''),
-      String(body.meeting_subject || ''),
+      String(body.purpose_of_visit || meetingSubject),
+      meetingSubject,
       Math.max(1, Number(body.number_of_visitors || 1)),
-      String(body.duration_of_visit || '4 hours'),
+      String(body.duration_of_visit || ''),
       String(body.priority_level || 'Medium'),
       vehicleId,
       vehicleNumber,
@@ -549,10 +579,10 @@ export function createApiRouter() {
       String(body.vehicle_company || ''),
       String(body.vehicle_entry_time || ''),
       String(body.vehicle_exit_time || ''),
-      String(body.visiting_area || 'Main Admin Block'),
-      String(body.building || 'Admin Block A'),
-      String(body.floor || ''),
-      String(body.specific_office || ''),
+      String(body.visiting_area || '').trim(),
+      String(body.building || '').trim(),
+      String(body.floor || '').trim(),
+      String(body.specific_office || '').trim(),
       body.restricted_area_required ? 1 : 0,
       body.safety_induction_required ? 1 : 0,
       body.ppe_required ? 1 : 0,
@@ -595,13 +625,19 @@ export function createApiRouter() {
         requestId,
         requestNumber,
         visitorName: String(body.visitor_name),
+        visitorCnic: cnic,
         companyName: String(body.visitor_company_name),
-        hostUserId: body.visitor_host_user_id ? Number(body.visitor_host_user_id) : null,
-        hostName: String(body.visitor_host_name),
+        hostUserId: resolvedHostId,
+        hostName: resolvedHostName,
         requestorUserId: user.id,
+        requestorName: user.full_name,
         requestorEmail: user.email,
         visitorEmail: String(body.visitor_email || ''),
         visitorPhone: String(body.visitor_contact_number || ''),
+        visitingArea: String(body.visiting_area || ''),
+        arrivalDate,
+        departureDate: String(body.departure_date || arrivalDate),
+        meetingSubject,
         eventType: 'NEW_REQUEST',
       });
     }
@@ -615,7 +651,12 @@ export function createApiRouter() {
       req,
     });
 
-    const created = db.prepare('SELECT * FROM requests WHERE id = ?').get(requestId);
+    const created = db.prepare(`
+      SELECT r.*, h.email as host_email, h.phone as host_phone, h.department as host_department, h.employee_id as host_employee_id
+      FROM requests r
+      LEFT JOIN users h ON h.id = r.visitor_host_user_id
+      WHERE r.id = ?
+    `).get(requestId);
     res.status(201).json({ request: created });
   });
 
@@ -628,7 +669,9 @@ export function createApiRouter() {
       return;
     }
 
-    const canApprove = user.permissions.includes('requests:approve');
+    const canApprove =
+      user.permissions.includes('requests:approve_site_manager') ||
+      user.permissions.includes('requests:approve_security_officer');
     if (!canApprove && existing.requestor_user_id !== user.id) {
       logAudit({
         user,
@@ -643,7 +686,7 @@ export function createApiRouter() {
     }
 
     if (!canApprove && !['Draft', 'Submitted'].includes(String(existing.status))) {
-      res.status(403).json({ error: 'Only Draft or Submitted requests can be edited without Security approval permission.' });
+      res.status(403).json({ error: 'Only Draft or Submitted requests can be edited without approval permission.' });
       return;
     }
 
@@ -748,11 +791,16 @@ export function createApiRouter() {
       req,
     });
 
-    const updated = db.prepare('SELECT * FROM requests WHERE id = ?').get(id);
+    const updated = db.prepare(`
+      SELECT r.*, h.email as host_email, h.phone as host_phone, h.department as host_department, h.employee_id as host_employee_id
+      FROM requests r
+      LEFT JOIN users h ON h.id = r.visitor_host_user_id
+      WHERE r.id = ?
+    `).get(id);
     res.json({ request: updated });
   });
 
-  // Workflow status transitions
+  // Workflow status transitions (Site Manager -> Security Officer sequential approval)
   router.post('/requests/:id/status', requireAuth, (req: AuthedRequest, res: Response) => {
     const id = Number(req.params.id);
     const { status, security_remarks, host_remarks } = req.body || {};
@@ -769,7 +817,22 @@ export function createApiRouter() {
       return;
     }
 
-    const canApprove = user.permissions.includes('requests:approve');
+    // Admin CANNOT approve, reject, or alter workflow approval statuses
+    if (user.role_code === 'SECURITY_ADMIN') {
+      logAudit({
+        user,
+        action: 'ACCESS_DENIED',
+        entityType: 'REQUEST',
+        entityId: String(row.request_number),
+        details: 'Admin attempted approval/status mutation (prohibited by policy)',
+        req,
+      });
+      res.status(403).json({ error: 'Administrators can view all requests but cannot approve, reject, or change approval status.' });
+      return;
+    }
+
+    const isSiteManager = user.role_code === 'SITE_MANAGER' || user.permissions.includes('requests:approve_site_manager');
+    const isSecurityOfficer = user.role_code === 'SECURITY_OFFICER' || user.permissions.includes('requests:approve_security_officer');
     const canGateCheckin = user.permissions.includes('gate:checkin');
     const canGateCheckout = user.permissions.includes('gate:checkout');
     const canHostConfirm = user.permissions.includes('host:confirm');
@@ -778,65 +841,131 @@ export function createApiRouter() {
       row.visitor_host_user_id === user.id ||
       String(row.visitor_host_name || '').trim().toLowerCase() === user.full_name.trim().toLowerCase();
 
-    let permitted = false;
-    if (status === 'Submitted') {
-      permitted = (row.status === 'Draft' && isRequestorOwner) || canApprove;
-    } else if (status === 'Draft') {
-      permitted = (row.status === 'Draft' && isRequestorOwner) || canApprove;
-    } else if (['Under Review', 'Approved', 'Rejected', 'Closed'].includes(status)) {
-      permitted = canApprove;
-    } else if (status === 'Visitor Arrived') {
-      permitted = canGateCheckin || canApprove;
-    } else if (status === 'Checked In') {
-      permitted = canGateCheckin;
-    } else if (status === 'Checked Out') {
-      permitted = canGateCheckout;
+    // Check if approver's approval authority was disabled by Admin
+    if (['Under Review', 'Site Manager Approved', 'Security Officer Approved', 'Approved', 'Rejected'].includes(status)) {
+      if ((isSiteManager || isSecurityOfficer) && !user.can_approve) {
+        res.status(403).json({ error: 'Your approval authority has been disabled by the Administrator.' });
+        return;
+      }
+    }
+
+    if (status === 'Site Manager Approved') {
+      if (!isSiteManager) {
+        res.status(403).json({ error: 'Only a Site Manager can grant Site Manager approval.' });
+        return;
+      }
+      if (!['Submitted', 'Under Review'].includes(String(row.status))) {
+        res.status(400).json({ error: `Cannot grant Site Manager approval from status "${row.status}".` });
+        return;
+      }
+    } else if (status === 'Security Officer Approved' || status === 'Approved') {
+      if (!isSecurityOfficer) {
+        res.status(403).json({ error: 'Only a Security Officer can grant final Security Officer approval.' });
+        return;
+      }
+      if (row.status !== 'Site Manager Approved') {
+        res.status(403).json({
+          error: 'Site Manager approval is required before Security Officer can approve this request.',
+        });
+        return;
+      }
+    } else if (status === 'Rejected') {
+      if (!isSiteManager && !isSecurityOfficer) {
+        res.status(403).json({ error: 'Only Site Manager or Security Officer can reject requests.' });
+        return;
+      }
+    } else if (status === 'Under Review') {
+      if (!isSiteManager && !isSecurityOfficer) {
+        res.status(403).json({ error: 'Only Site Manager or Security Officer can mark requests under review.' });
+        return;
+      }
+    } else if (status === 'Submitted' || status === 'Draft') {
+      if (!(row.status === 'Draft' && isRequestorOwner)) {
+        res.status(403).json({ error: 'You do not have permission for this workflow transition.' });
+        return;
+      }
+    } else if (status === 'Visitor Arrived' || status === 'Checked In') {
+      if (!canGateCheckin) {
+        res.status(403).json({ error: 'Gate check-in permission required.' });
+        return;
+      }
+    } else if (status === 'Checked Out' || status === 'Closed') {
+      if (!canGateCheckout) {
+        res.status(403).json({ error: 'Gate check-out permission required.' });
+        return;
+      }
     } else if (status === 'In Meeting') {
-      permitted = canGateCheckin || (canHostConfirm && isAssignedHost);
+      if (!canGateCheckin && !(canHostConfirm && isAssignedHost)) {
+        res.status(403).json({ error: 'Host or Gate permission required.' });
+        return;
+      }
     }
 
-    if (!permitted) {
-      logAudit({
-        user,
-        action: 'ACCESS_DENIED',
-        entityType: 'REQUEST',
-        entityId: String(row.request_number),
-        details: `Role ${user.role_code} denied transition to ${status}`,
-        req,
-      });
-      res.status(403).json({ error: 'You do not have permission for this workflow transition.' });
-      return;
-    }
+    const effectiveStatus = status === 'Approved' ? 'Security Officer Approved' : status;
+    const passCode =
+      effectiveStatus === 'Security Officer Approved' && !row.pass_code
+        ? generatePassCode()
+        : (row.pass_code as string | null);
 
-    const passCode = status === 'Approved' && !row.pass_code ? generatePassCode() : (row.pass_code as string | null);
+    const roleLabel = isSiteManager ? 'Site Manager' : 'Security Officer';
 
     db.prepare(`
       UPDATE requests SET
         status = ?,
         security_remarks = COALESCE(NULLIF(?, ''), security_remarks),
         host_remarks = COALESCE(NULLIF(?, ''), host_remarks),
-        reviewed_by = CASE WHEN ? IN ('Under Review', 'Approved', 'Rejected') THEN ? ELSE reviewed_by END,
-        reviewed_at = CASE WHEN ? IN ('Under Review', 'Approved', 'Rejected') THEN datetime('now') ELSE reviewed_at END,
-        approved_by = CASE WHEN ? = 'Approved' THEN ? ELSE approved_by END,
-        approved_at = CASE WHEN ? = 'Approved' THEN datetime('now') ELSE approved_at END,
+        reviewed_by = CASE WHEN ? IN ('Under Review', 'Site Manager Approved', 'Security Officer Approved', 'Rejected') THEN ? ELSE reviewed_by END,
+        reviewed_at = CASE WHEN ? IN ('Under Review', 'Site Manager Approved', 'Security Officer Approved', 'Rejected') THEN datetime('now') ELSE reviewed_at END,
+        site_manager_approved_by = CASE WHEN ? = 'Site Manager Approved' THEN ? ELSE site_manager_approved_by END,
+        site_manager_approved_by_name = CASE WHEN ? = 'Site Manager Approved' THEN ? ELSE site_manager_approved_by_name END,
+        site_manager_approved_at = CASE WHEN ? = 'Site Manager Approved' THEN datetime('now') ELSE site_manager_approved_at END,
+        security_officer_approved_by = CASE WHEN ? = 'Security Officer Approved' THEN ? ELSE security_officer_approved_by END,
+        security_officer_approved_by_name = CASE WHEN ? = 'Security Officer Approved' THEN ? ELSE security_officer_approved_by_name END,
+        security_officer_approved_at = CASE WHEN ? = 'Security Officer Approved' THEN datetime('now') ELSE security_officer_approved_at END,
+        approved_by = CASE WHEN ? = 'Security Officer Approved' THEN ? ELSE approved_by END,
+        approved_at = CASE WHEN ? = 'Security Officer Approved' THEN datetime('now') ELSE approved_at END,
+        rejected_by = CASE WHEN ? = 'Rejected' THEN ? ELSE rejected_by END,
+        rejected_by_name = CASE WHEN ? = 'Rejected' THEN ? ELSE rejected_by_name END,
+        rejected_by_role = CASE WHEN ? = 'Rejected' THEN ? ELSE rejected_by_role END,
+        rejected_at = CASE WHEN ? = 'Rejected' THEN datetime('now') ELSE rejected_at END,
         pass_code = ?,
         updated_at = datetime('now')
       WHERE id = ?
     `).run(
-      status,
+      effectiveStatus,
       security_remarks ?? '',
       host_remarks ?? '',
-      status,
-      user.id,
-      status,
-      status,
-      user.id,
-      status,
+      effectiveStatus, user.id,
+      effectiveStatus,
+      effectiveStatus, user.id,
+      effectiveStatus, user.full_name,
+      effectiveStatus,
+      effectiveStatus, user.id,
+      effectiveStatus, user.full_name,
+      effectiveStatus,
+      effectiveStatus, user.id,
+      effectiveStatus,
+      effectiveStatus, user.id,
+      effectiveStatus, user.full_name,
+      effectiveStatus, roleLabel,
+      effectiveStatus,
       passCode,
       id
     );
 
-    if (status === 'Approved') {
+    if (effectiveStatus === 'Site Manager Approved') {
+      dispatchLifecycleNotifications({
+        requestId: id,
+        requestNumber: String(row.request_number),
+        visitorName: String(row.visitor_name),
+        companyName: String(row.visitor_company_name),
+        hostUserId: row.visitor_host_user_id ? Number(row.visitor_host_user_id) : null,
+        hostName: String(row.visitor_host_name),
+        requestorUserId: row.requestor_user_id ? Number(row.requestor_user_id) : null,
+        eventType: 'SITE_MANAGER_APPROVED',
+        extraMessage: `Approved by ${user.full_name} (Site Manager).`,
+      });
+    } else if (effectiveStatus === 'Security Officer Approved') {
       dispatchLifecycleNotifications({
         requestId: id,
         requestNumber: String(row.request_number),
@@ -849,7 +978,7 @@ export function createApiRouter() {
         visitorPhone: String(row.visitor_contact_number || ''),
         eventType: 'REQUEST_APPROVED',
       });
-    } else if (status === 'Rejected') {
+    } else if (effectiveStatus === 'Rejected') {
       dispatchLifecycleNotifications({
         requestId: id,
         requestNumber: String(row.request_number),
@@ -860,9 +989,9 @@ export function createApiRouter() {
         requestorUserId: row.requestor_user_id ? Number(row.requestor_user_id) : null,
         visitorEmail: String(row.visitor_email || ''),
         eventType: 'REQUEST_REJECTED',
-        extraMessage: security_remarks ? `Remarks: ${security_remarks}` : '',
+        extraMessage: `Rejected by ${user.full_name} (${roleLabel}). ${security_remarks ? `Remarks: ${security_remarks}` : ''}`.trim(),
       });
-    } else if (status === 'Visitor Arrived') {
+    } else if (effectiveStatus === 'Visitor Arrived') {
       dispatchLifecycleNotifications({
         requestId: id,
         requestNumber: String(row.request_number),
@@ -876,35 +1005,57 @@ export function createApiRouter() {
 
     logAudit({
       user,
-      action: `STATUS_${String(status).toUpperCase().replace(/\s+/g, '_')}`,
+      action: `STATUS_${String(effectiveStatus).toUpperCase().replace(/\s+/g, '_')}`,
       entityType: 'REQUEST',
       entityId: String(row.request_number),
-      details: `Transitioned from ${row.status} to ${status}. ${security_remarks || host_remarks || ''}`.trim(),
+      details: `Transitioned from ${row.status} to ${effectiveStatus} by ${user.full_name} (${roleLabel}). ${security_remarks || host_remarks || ''}`.trim(),
       req,
     });
 
-    const updated = db.prepare('SELECT * FROM requests WHERE id = ?').get(id);
+    const updated = db.prepare(`
+      SELECT r.*, h.email as host_email, h.phone as host_phone, h.department as host_department, h.employee_id as host_employee_id
+      FROM requests r
+      LEFT JOIN users h ON h.id = r.visitor_host_user_id
+      WHERE r.id = ?
+    `).get(id);
     res.json({ request: updated });
   });
 
-  // Bulk actions
-  router.post('/requests/bulk-action', requireAuth, requirePermission('requests:approve'), (req: AuthedRequest, res: Response) => {
+  // Bulk actions (only Site Manager or Security Officer with active can_approve)
+  router.post('/requests/bulk-action', requireAuth, (req: AuthedRequest, res: Response) => {
+    const user = req.user!;
+    if (user.role_code === 'SECURITY_ADMIN') {
+      res.status(403).json({ error: 'Administrators cannot approve or reject requests.' });
+      return;
+    }
+    const isSiteManager = user.role_code === 'SITE_MANAGER' || user.permissions.includes('requests:approve_site_manager');
+    const isSecurityOfficer = user.role_code === 'SECURITY_OFFICER' || user.permissions.includes('requests:approve_security_officer');
+    if (!isSiteManager && !isSecurityOfficer) {
+      res.status(403).json({ error: 'Approval permission required.' });
+      return;
+    }
+    if (!user.can_approve) {
+      res.status(403).json({ error: 'Your approval authority has been disabled by the Administrator.' });
+      return;
+    }
+
     const { ids, action, remarks } = req.body || {};
     if (!Array.isArray(ids) || ids.length === 0) {
       res.status(400).json({ error: 'Select at least one request.' });
       return;
     }
-    const targetMap: Record<string, string> = {
-      approve: 'Approved',
-      reject: 'Rejected',
-      close: 'Closed',
-      under_review: 'Under Review',
-    };
-    const nextStatus = targetMap[String(action)];
-    if (!nextStatus) {
+    if (!['approve', 'reject'].includes(String(action))) {
       res.status(400).json({ error: 'Unsupported bulk action.' });
       return;
     }
+
+    const nextStatus =
+      action === 'reject'
+        ? 'Rejected'
+        : isSiteManager
+          ? 'Site Manager Approved'
+          : 'Security Officer Approved';
+    const roleLabel = isSiteManager ? 'Site Manager' : 'Security Officer';
 
     let processed = 0;
     const tx = db.transaction(() => {
@@ -912,24 +1063,63 @@ export function createApiRouter() {
         const id = Number(rawId);
         const row = db.prepare('SELECT * FROM requests WHERE id = ?').get(id) as Record<string, unknown> | undefined;
         if (!row) continue;
-        const passCode = nextStatus === 'Approved' && !row.pass_code ? generatePassCode() : (row.pass_code as string | null);
+
+        if (nextStatus === 'Site Manager Approved' && !['Submitted', 'Under Review'].includes(String(row.status))) {
+          continue;
+        }
+        if (nextStatus === 'Security Officer Approved' && row.status !== 'Site Manager Approved') {
+          continue;
+        }
+
+        const passCode =
+          nextStatus === 'Security Officer Approved' && !row.pass_code
+            ? generatePassCode()
+            : (row.pass_code as string | null);
+
         db.prepare(`
           UPDATE requests SET
             status = ?,
             security_remarks = COALESCE(NULLIF(?, ''), security_remarks),
-            approved_by = CASE WHEN ? = 'Approved' THEN ? ELSE approved_by END,
-            approved_at = CASE WHEN ? = 'Approved' THEN datetime('now') ELSE approved_at END,
+            site_manager_approved_by = CASE WHEN ? = 'Site Manager Approved' THEN ? ELSE site_manager_approved_by END,
+            site_manager_approved_by_name = CASE WHEN ? = 'Site Manager Approved' THEN ? ELSE site_manager_approved_by_name END,
+            site_manager_approved_at = CASE WHEN ? = 'Site Manager Approved' THEN datetime('now') ELSE site_manager_approved_at END,
+            security_officer_approved_by = CASE WHEN ? = 'Security Officer Approved' THEN ? ELSE security_officer_approved_by END,
+            security_officer_approved_by_name = CASE WHEN ? = 'Security Officer Approved' THEN ? ELSE security_officer_approved_by_name END,
+            security_officer_approved_at = CASE WHEN ? = 'Security Officer Approved' THEN datetime('now') ELSE security_officer_approved_at END,
+            approved_by = CASE WHEN ? = 'Security Officer Approved' THEN ? ELSE approved_by END,
+            approved_at = CASE WHEN ? = 'Security Officer Approved' THEN datetime('now') ELSE approved_at END,
+            rejected_by = CASE WHEN ? = 'Rejected' THEN ? ELSE rejected_by END,
+            rejected_by_name = CASE WHEN ? = 'Rejected' THEN ? ELSE rejected_by_name END,
+            rejected_by_role = CASE WHEN ? = 'Rejected' THEN ? ELSE rejected_by_role END,
+            rejected_at = CASE WHEN ? = 'Rejected' THEN datetime('now') ELSE rejected_at END,
             pass_code = ?,
             updated_at = datetime('now')
           WHERE id = ?
-        `).run(nextStatus, remarks || '', nextStatus, req.user!.id, nextStatus, passCode, id);
+        `).run(
+          nextStatus,
+          remarks || '',
+          nextStatus, user.id,
+          nextStatus, user.full_name,
+          nextStatus,
+          nextStatus, user.id,
+          nextStatus, user.full_name,
+          nextStatus,
+          nextStatus, user.id,
+          nextStatus,
+          nextStatus, user.id,
+          nextStatus, user.full_name,
+          nextStatus, roleLabel,
+          nextStatus,
+          passCode,
+          id
+        );
         processed++;
       }
     });
     tx();
 
     logAudit({
-      user: req.user,
+      user,
       action: `BULK_${nextStatus.toUpperCase().replace(/\s+/g, '_')}`,
       entityType: 'REQUEST',
       entityId: ids.join(','),
@@ -947,6 +1137,11 @@ export function createApiRouter() {
     const requestRow = db.prepare('SELECT * FROM requests WHERE id = ?').get(requestId) as Record<string, unknown> | undefined;
     if (!requestRow) {
       res.status(404).json({ error: 'Visitor request not found.' });
+      return;
+    }
+
+    if (!['Security Officer Approved', 'Approved', 'Visitor Arrived', 'Checked In'].includes(String(requestRow.status))) {
+      res.status(403).json({ error: 'Gate check-in requires final Security Officer approval first.' });
       return;
     }
 
@@ -1111,7 +1306,7 @@ export function createApiRouter() {
         WHERE request_id = ?
       `).run(nowIso, user.id, requestId);
 
-      if (['Checked In', 'Visitor Arrived', 'Approved'].includes(String(requestRow.status))) {
+      if (['Checked In', 'Visitor Arrived', 'Approved', 'Security Officer Approved'].includes(String(requestRow.status))) {
         db.prepare(`
           UPDATE requests SET status = 'In Meeting', host_remarks = COALESCE(NULLIF(?, ''), host_remarks), updated_at = datetime('now')
           WHERE id = ?
@@ -1201,7 +1396,7 @@ export function createApiRouter() {
       LIMIT 40
     `).all(user.id, user.role_code, user.role_code);
 
-    const outboxRows = ['SECURITY_ADMIN', 'SECURITY_OFFICER'].includes(user.role_code)
+    const outboxRows = ['SECURITY_ADMIN', 'SITE_MANAGER', 'SECURITY_OFFICER'].includes(user.role_code)
       ? db.prepare(`
           SELECT * FROM notifications
           WHERE channel IN ('EMAIL', 'SMS')
@@ -1248,8 +1443,8 @@ export function createApiRouter() {
 
     if (!hasGlobalView) {
       if (user.role_code === 'DEPT_REQUESTOR') {
-        scopeWhere.push('(requestor_user_id = ? OR department = ?)');
-        scopeParams.push(user.id, user.department);
+        scopeWhere.push('requestor_user_id = ?');
+        scopeParams.push(user.id);
       } else if (user.role_code === 'HOST_EMPLOYEE') {
         scopeWhere.push('(visitor_host_user_id = ? OR lower(visitor_host_name) = lower(?) OR requestor_user_id = ?)');
         scopeParams.push(user.id, user.full_name, user.id);
@@ -1261,12 +1456,27 @@ export function createApiRouter() {
 
     const scopeSql = scopeWhere.join(' AND ');
 
+    const totalRequests = (db.prepare(`SELECT COUNT(*) as c FROM requests WHERE ${scopeSql} AND status != 'Draft'`).get(...scopeParams) as { c: number }).c;
     const todaysVisitors = (db.prepare(`SELECT COALESCE(SUM(number_of_visitors), 0) as c FROM requests WHERE ${scopeSql} AND arrival_date = ? AND status NOT IN ('Draft', 'Rejected')`).get(...scopeParams, today) as { c: number }).c;
     const insidePlant = (db.prepare(`SELECT COALESCE(SUM(number_of_visitors), 0) as c FROM requests WHERE ${scopeSql} AND status IN ('Checked In', 'In Meeting')`).get(...scopeParams) as { c: number }).c;
-    const approvedRequests = (db.prepare(`SELECT COUNT(*) as c FROM requests WHERE ${scopeSql} AND status = 'Approved'`).get(...scopeParams) as { c: number }).c;
-    const pendingRequests = (db.prepare(`SELECT COUNT(*) as c FROM requests WHERE ${scopeSql} AND status IN ('Submitted', 'Under Review')`).get(...scopeParams) as { c: number }).c;
+    const pendingSiteManager = (db.prepare(`SELECT COUNT(*) as c FROM requests WHERE ${scopeSql} AND status IN ('Submitted', 'Under Review')`).get(...scopeParams) as { c: number }).c;
+    const siteManagerApproved = (db.prepare(`SELECT COUNT(*) as c FROM requests WHERE ${scopeSql} AND status = 'Site Manager Approved'`).get(...scopeParams) as { c: number }).c;
+    const secOfficerApproved = (db.prepare(`SELECT COUNT(*) as c FROM requests WHERE ${scopeSql} AND status IN ('Security Officer Approved', 'Approved')`).get(...scopeParams) as { c: number }).c;
+    const approvedRequests = secOfficerApproved;
+    const pendingRequests = pendingSiteManager + siteManagerApproved;
     const rejectedRequests = (db.prepare(`SELECT COUNT(*) as c FROM requests WHERE ${scopeSql} AND status = 'Rejected'`).get(...scopeParams) as { c: number }).c;
-    const expiredApprovals = (db.prepare(`SELECT COUNT(*) as c FROM requests WHERE ${scopeSql} AND status = 'Approved' AND departure_date < ?`).get(...scopeParams, today) as { c: number }).c;
+    const expiredApprovals = (db.prepare(`SELECT COUNT(*) as c FROM requests WHERE ${scopeSql} AND status IN ('Security Officer Approved', 'Approved') AND departure_date < ?`).get(...scopeParams, today) as { c: number }).c;
+
+    const hostRequestedPeople = (db.prepare(`
+      SELECT COALESCE(SUM(number_of_visitors), 0) as c
+      FROM requests
+      WHERE (visitor_host_user_id = ? OR lower(visitor_host_name) = lower(?)) AND status != 'Draft'
+    `).get(user.id, user.full_name) as { c: number }).c;
+    const hostAssignedRequests = (db.prepare(`
+      SELECT COUNT(*) as c
+      FROM requests
+      WHERE (visitor_host_user_id = ? OR lower(visitor_host_name) = lower(?)) AND status != 'Draft'
+    `).get(user.id, user.full_name) as { c: number }).c;
 
     const monthlyTrends = db.prepare(`
       SELECT substr(arrival_date, 1, 7) as month,
@@ -1324,12 +1534,18 @@ export function createApiRouter() {
 
     res.json({
       securityMetrics: {
+        totalRequests,
         todaysVisitors,
         insidePlant,
+        pendingSiteManager,
+        siteManagerApproved,
+        secOfficerApproved,
         approvedRequests,
         pendingRequests,
         rejectedRequests,
         expiredApprovals,
+        hostRequestedPeople,
+        hostAssignedRequests,
       },
       managementMetrics: {
         monthlyTrends,
@@ -1400,8 +1616,8 @@ export function createApiRouter() {
 
   router.get('/users', requireAuth, requirePermission('admin:users'), (_req: AuthedRequest, res: Response) => {
     const users = db.prepare(`
-      SELECT u.id, u.employee_id, u.username, u.full_name, u.email, u.department, u.phone,
-             u.role_id, r.code as role_code, r.name as role_name, r.access_level,
+      SELECT u.id, u.employee_id, u.username, u.full_name, u.cnic, u.email, u.department, u.phone,
+             u.role_id, r.code as role_code, r.name as role_name, r.access_level, u.can_approve,
              u.is_active, u.failed_login_attempts, u.locked_until, u.last_login_at, u.last_login_ip, u.created_at
       FROM users u
       JOIN roles r ON r.id = u.role_id
@@ -1411,29 +1627,100 @@ export function createApiRouter() {
   });
 
   router.post('/users', requireAuth, requirePermission('admin:users'), (req: AuthedRequest, res: Response) => {
-    const { employee_id, username, full_name, email, department, phone, role_id, password } = req.body || {};
-    if (!employee_id || !username || !full_name || !email || !department || !role_id || !password) {
-      res.status(400).json({ error: 'All user fields including password are required.' });
+    const { employee_id, username, full_name, cnic, email, department, phone, role_id, role_code, password, can_approve } = req.body || {};
+    if (!username || !full_name || !email || (!role_id && !role_code) || !password) {
+      res.status(400).json({ error: 'Full name, username, email, role, and password are required.' });
+      return;
+    }
+    const cleanFullName = String(full_name).trim();
+    if (cleanFullName.length < 2) {
+      res.status(400).json({ error: 'Full name must be at least 2 characters.' });
+      return;
+    }
+    const cleanUsername = String(username).trim().normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+    if (!/^[a-z0-9_.-]{3,30}$/.test(cleanUsername)) {
+      res.status(400).json({
+        error: 'Username must be 3-30 characters using letters, numbers, dots, underscores, or hyphens.',
+      });
+      return;
+    }
+    const cleanEmail = String(email).trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      res.status(400).json({ error: 'Please provide a valid email address.' });
       return;
     }
     if (String(password).length < 6) {
       res.status(400).json({ error: 'Password must be at least 6 characters.' });
       return;
     }
-    const cleanUsername = String(username).trim().normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+
+    const roleRow = role_code
+      ? (db.prepare('SELECT id, code, name FROM roles WHERE code = ?').get(String(role_code)) as { id: number; code: string; name: string } | undefined)
+      : (db.prepare('SELECT id, code, name FROM roles WHERE id = ?').get(Number(role_id)) as { id: number; code: string; name: string } | undefined);
+    if (!roleRow) {
+      res.status(400).json({ error: 'Selected role does not exist.' });
+      return;
+    }
+
+    const cleanCnic = String(cnic || '').trim();
+    const cleanPhone = String(phone || '').trim();
+    if (roleRow.code === 'DEPT_REQUESTOR') {
+      if (!cleanCnic) {
+        res.status(400).json({ error: 'CNIC is required when registering a Requester account.' });
+        return;
+      }
+      if (!cleanPhone) {
+        res.status(400).json({ error: 'Contact number is required when registering a Requester account.' });
+        return;
+      }
+    }
+    if (cleanCnic && !CNIC_REGEX.test(cleanCnic)) {
+      res.status(400).json({ error: 'CNIC must match format XXXXX-XXXXXXX-X.' });
+      return;
+    }
+
+    const resolvedEmpId = String(employee_id || '').trim()
+      ? String(employee_id).trim().toUpperCase()
+      : `HPSL-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+
+    const dup = db
+      .prepare('SELECT username, email, employee_id FROM users WHERE lower(username) = ? OR lower(email) = ? OR upper(employee_id) = ?')
+      .get(cleanUsername, cleanEmail, resolvedEmpId) as { username: string; email: string; employee_id: string } | undefined;
+    if (dup) {
+      if (dup.username.toLowerCase() === cleanUsername) {
+        res.status(409).json({ error: `Username "@${cleanUsername}" is already registered.` });
+        return;
+      }
+      if (dup.email.toLowerCase() === cleanEmail) {
+        res.status(409).json({ error: `Email "${cleanEmail}" is already registered.` });
+        return;
+      }
+      res.status(409).json({ error: `Employee ID "${resolvedEmpId}" is already registered.` });
+      return;
+    }
+
+    const resolvedDept = String(department || '').trim() || 'General';
+    const resolvedCanApprove =
+      roleRow.code === 'SECURITY_ADMIN'
+        ? 0
+        : can_approve !== undefined
+          ? (can_approve ? 1 : 0)
+          : 1;
     try {
       const { hash, salt } = hashPassword(String(password));
       const result = db.prepare(`
-        INSERT INTO users (employee_id, username, full_name, email, department, phone, role_id, password_hash, password_salt)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO users (employee_id, username, full_name, cnic, email, department, phone, role_id, can_approve, password_hash, password_salt)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).run(
-        String(employee_id).trim().toUpperCase(),
+        resolvedEmpId,
         cleanUsername,
-        String(full_name).trim(),
-        String(email).trim().toLowerCase(),
-        String(department).trim(),
-        String(phone || ''),
-        Number(role_id),
+        cleanFullName,
+        cleanCnic,
+        cleanEmail,
+        resolvedDept,
+        cleanPhone,
+        roleRow.id,
+        resolvedCanApprove,
         hash,
         salt
       );
@@ -1442,10 +1729,10 @@ export function createApiRouter() {
         action: 'CREATE_USER',
         entityType: 'USER',
         entityId: String(result.lastInsertRowid),
-        details: `Created user ${cleanUsername} (${employee_id})`,
+        details: `Admin registered user ${cleanUsername} (${resolvedEmpId}) as ${roleRow.name} (${roleRow.code})`,
         req,
       });
-      res.status(201).json({ id: result.lastInsertRowid });
+      res.status(201).json({ id: result.lastInsertRowid, username: cleanUsername, role_code: roleRow.code, role_name: roleRow.name });
     } catch (err) {
       res.status(409).json({ error: `Unable to create user: ${(err as Error).message}` });
     }
@@ -1453,7 +1740,7 @@ export function createApiRouter() {
 
   router.put('/users/:id', requireAuth, requirePermission('admin:users'), (req: AuthedRequest, res: Response) => {
     const id = Number(req.params.id);
-    const { full_name, email, department, phone, role_id, is_active, password } = req.body || {};
+    const { full_name, cnic, email, department, phone, role_id, is_active, can_approve, password } = req.body || {};
     const targetUser = db.prepare(`
       SELECT u.id, u.username, u.role_id, r.code as role_code
       FROM users u
@@ -1471,48 +1758,84 @@ export function createApiRouter() {
       return;
     }
 
-    if (role_id && (targetUser.id === req.user!.id || targetUser.username === 'admin')) {
-      const nextRole = db.prepare('SELECT code FROM roles WHERE id = ?').get(Number(role_id)) as { code: string } | undefined;
-      if (!nextRole || nextRole.code !== 'SECURITY_ADMIN') {
+    let nextRoleCode = targetUser.role_code;
+    if (role_id) {
+      const nextRole = db.prepare('SELECT id, code FROM roles WHERE id = ?').get(Number(role_id)) as { id: number; code: string } | undefined;
+      if (!nextRole) {
+        res.status(400).json({ error: 'Selected role does not exist.' });
+        return;
+      }
+      if ((targetUser.id === req.user!.id || targetUser.username === 'admin') && nextRole.code !== 'SECURITY_ADMIN') {
         res.status(400).json({ error: 'Primary Admin or self-account must retain the Security Administrator role.' });
         return;
       }
+      nextRoleCode = nextRole.code;
     }
 
-    db.prepare(`
-      UPDATE users SET
-        full_name = COALESCE(?, full_name),
-        email = COALESCE(?, email),
-        department = COALESCE(?, department),
-        phone = COALESCE(?, phone),
-        role_id = COALESCE(?, role_id),
-        is_active = COALESCE(?, is_active),
-        updated_at = datetime('now')
-      WHERE id = ?
-    `).run(
-      full_name ?? null,
-      email ?? null,
-      department ?? null,
-      phone ?? null,
-      role_id ? Number(role_id) : null,
-      is_active !== undefined ? (is_active ? 1 : 0) : null,
-      id
-    );
-
-    if (password && String(password).length >= 6) {
-      const { hash, salt } = hashPassword(String(password));
-      db.prepare('UPDATE users SET password_hash = ?, password_salt = ? WHERE id = ?').run(hash, salt, id);
+    if (cnic !== undefined && String(cnic).trim() && !CNIC_REGEX.test(String(cnic).trim())) {
+      res.status(400).json({ error: 'CNIC must match format XXXXX-XXXXXXX-X.' });
+      return;
     }
 
-    logAudit({
-      user: req.user,
-      action: 'UPDATE_USER',
-      entityType: 'USER',
-      entityId: String(id),
-      details: `Updated user account #${id} (${targetUser.username})`,
-      req,
-    });
-    res.json({ ok: true });
+    if (email !== undefined && String(email).trim() && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(email).trim())) {
+      res.status(400).json({ error: 'Please provide a valid email address.' });
+      return;
+    }
+
+    if (password !== undefined && String(password).length > 0 && String(password).length < 6) {
+      res.status(400).json({ error: 'Password must be at least 6 characters.' });
+      return;
+    }
+
+    const nextCanApprove =
+      nextRoleCode === 'SECURITY_ADMIN'
+        ? 0
+        : can_approve !== undefined
+          ? (can_approve ? 1 : 0)
+          : null;
+
+    try {
+      db.prepare(`
+        UPDATE users SET
+          full_name = COALESCE(?, full_name),
+          cnic = COALESCE(?, cnic),
+          email = COALESCE(?, email),
+          department = COALESCE(?, department),
+          phone = COALESCE(?, phone),
+          role_id = COALESCE(?, role_id),
+          is_active = COALESCE(?, is_active),
+          can_approve = COALESCE(?, can_approve),
+          updated_at = datetime('now')
+        WHERE id = ?
+      `).run(
+        full_name !== undefined ? String(full_name).trim() : null,
+        cnic !== undefined ? String(cnic).trim() : null,
+        email !== undefined ? String(email).trim().toLowerCase() : null,
+        department !== undefined ? String(department).trim() : null,
+        phone !== undefined ? String(phone).trim() : null,
+        role_id ? Number(role_id) : null,
+        is_active !== undefined ? (is_active ? 1 : 0) : null,
+        nextCanApprove,
+        id
+      );
+
+      if (password && String(password).length >= 6) {
+        const { hash, salt } = hashPassword(String(password));
+        db.prepare('UPDATE users SET password_hash = ?, password_salt = ? WHERE id = ?').run(hash, salt, id);
+      }
+
+      logAudit({
+        user: req.user,
+        action: 'UPDATE_USER',
+        entityType: 'USER',
+        entityId: String(id),
+        details: `Updated user account #${id} (${targetUser.username})`,
+        req,
+      });
+      res.json({ ok: true });
+    } catch (err) {
+      res.status(409).json({ error: `Unable to update user: ${(err as Error).message}` });
+    }
   });
 
   router.post('/users/:id/unlock', requireAuth, requirePermission('admin:users'), (req: AuthedRequest, res: Response) => {
@@ -1648,11 +1971,68 @@ export function createApiRouter() {
     }
   });
 
-  // ---------------- ADMIN: BACKUP & RESTORE ----------------
+  router.put('/excel/cell', requireAuth, requirePermission('admin:backup'), (req: AuthedRequest, res: Response) => {
+    const { sheetName, rowKey, column, value } = req.body || {};
+    const spec = EXCEL_TABLES.find((t) => t.sheetName.toLowerCase() === String(sheetName || '').toLowerCase());
+    if (!spec) {
+      res.status(404).json({ error: 'Worksheet not found.' });
+      return;
+    }
+
+    const READ_ONLY_SHEETS = new Set(['User_Sessions', 'Audit_Logs', 'Login_History', 'Role_Permissions']);
+    if (READ_ONLY_SHEETS.has(spec.sheetName)) {
+      res.status(403).json({ error: `Worksheet ${spec.sheetName} is system-managed and read-only.` });
+      return;
+    }
+
+    const colName = String(column || '');
+    const PROTECTED_COLS = new Set(['id', 'password_hash', 'password_salt', 'token_hash', 'status']);
+    if (PROTECTED_COLS.has(colName)) {
+      res.status(403).json({ error: `Column "${colName}" cannot be edited directly.` });
+      return;
+    }
+
+    const cols = db.prepare(`PRAGMA table_info(${spec.tableName})`).all() as { name: string; type: string }[];
+    const colInfo = cols.find((c) => c.name === colName);
+    if (!colInfo) {
+      res.status(400).json({ error: `Invalid column "${colName}" on sheet ${spec.sheetName}.` });
+      return;
+    }
+
+    const pkCol = spec.tableName === 'system_config' ? 'key' : 'id';
+    const nextVal = colInfo.type.toUpperCase().includes('INT') ? Number(value) : String(value ?? '');
+    if (colInfo.type.toUpperCase().includes('INT') && Number.isNaN(nextVal)) {
+      res.status(400).json({ error: `Column "${colName}" requires a numeric value.` });
+      return;
+    }
+
+    try {
+      const info = db
+        .prepare(`UPDATE ${spec.tableName} SET ${colInfo.name} = ? WHERE ${pkCol} = ?`)
+        .run(nextVal, pkCol === 'id' ? Number(rowKey) : String(rowKey));
+      if (info.changes === 0) {
+        res.status(404).json({ error: 'Target row not found.' });
+        return;
+      }
+      logAudit({
+        user: req.user,
+        action: 'EDIT_EXCEL_CELL',
+        entityType: 'EXCEL_DB',
+        entityId: `${spec.sheetName}:${rowKey}`,
+        details: `Updated ${spec.sheetName}.${colInfo.name} to "${String(nextVal).slice(0, 80)}"`,
+        req,
+      });
+      res.json({ ok: true });
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  // ---------------- ADMIN: EXCEL WORKBOOK BACKUPS ----------------
   router.get('/backup/list', requireAuth, requirePermission('admin:backup'), (_req: AuthedRequest, res: Response) => {
     const { backupDir } = getDbPaths();
     const files = fs.readdirSync(backupDir)
-      .filter((f) => f.endsWith('.xlsx') || f.endsWith('.db'))
+      .filter((f) => f.endsWith('.xlsx'))
       .map((f) => {
         const st = fs.statSync(path.join(backupDir, f));
         return { fileName: f, sizeBytes: st.size, createdAt: st.mtime.toISOString() };
@@ -1683,75 +2063,6 @@ export function createApiRouter() {
       return;
     }
     res.download(fullPath, safeName);
-  });
-
-  router.get('/backup/export-json', requireAuth, requirePermission('admin:backup'), (req: AuthedRequest, res: Response) => {
-    const snapshot = {
-      exportedAt: new Date().toISOString(),
-      version: '1.0',
-      system_config: db.prepare('SELECT * FROM system_config').all(),
-      visitors: db.prepare('SELECT * FROM visitors').all(),
-      vehicles: db.prepare('SELECT * FROM vehicles').all(),
-      requests: db.prepare('SELECT * FROM requests').all(),
-      checkin_checkout: db.prepare('SELECT * FROM checkin_checkout').all(),
-      notifications: db.prepare('SELECT * FROM notifications').all(),
-    };
-    logAudit({
-      user: req.user,
-      action: 'EXPORT_JSON_BACKUP',
-      entityType: 'DATABASE',
-      entityId: 'SNAPSHOT',
-      details: 'Exported full JSON backup snapshot',
-      req,
-    });
-    res.json(snapshot);
-  });
-
-  router.post('/backup/restore-json', requireAuth, requirePermission('admin:backup'), async (req: AuthedRequest, res: Response) => {
-    const data = req.body;
-    if (!data || !Array.isArray(data.requests) || !Array.isArray(data.visitors)) {
-      res.status(400).json({ error: 'Invalid backup snapshot format.' });
-      return;
-    }
-
-    // Create safety pre-restore snapshot first
-    await createDatabaseBackup('pre-restore');
-
-    const tx = db.transaction(() => {
-      for (const v of data.visitors) {
-        db.prepare(`
-          INSERT OR IGNORE INTO visitors (id, full_name, cnic_number, cnic_expiry_date, company_name, designation, contact_number, email, visitor_type, total_visits)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        `).run(v.id, v.full_name, v.cnic_number, v.cnic_expiry_date, v.company_name, v.designation || '', v.contact_number, v.email || '', v.visitor_type, v.total_visits || 0);
-      }
-      for (const r of data.requests) {
-        db.prepare(`
-          INSERT OR IGNORE INTO requests (
-            id, request_number, entry_date, entry_time, requestor_name, department, requestor_employee_id,
-            visitor_name, visitor_host_name, visitor_company_name, visitor_contact_number, cnic_number, cnic_expiry_date,
-            visitor_type, arrival_date, arrival_time, departure_date, departure_time, purpose_of_visit, meeting_subject,
-            number_of_visitors, duration_of_visit, priority_level, visiting_area, building, status
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        `).run(
-          r.id, r.request_number, r.entry_date, r.entry_time, r.requestor_name, r.department, r.requestor_employee_id,
-          r.visitor_name, r.visitor_host_name, r.visitor_company_name, r.visitor_contact_number, r.cnic_number, r.cnic_expiry_date,
-          r.visitor_type, r.arrival_date, r.arrival_time, r.departure_date, r.departure_time, r.purpose_of_visit, r.meeting_subject,
-          r.number_of_visitors || 1, r.duration_of_visit || '2 hours', r.priority_level || 'Medium', r.visiting_area, r.building, r.status || 'Submitted'
-        );
-      }
-    });
-    tx();
-
-    logAudit({
-      user: req.user,
-      action: 'RESTORE_BACKUP',
-      entityType: 'DATABASE',
-      entityId: 'JSON_RESTORE',
-      details: `Restored snapshot (${data.requests.length} requests, ${data.visitors.length} visitors)`,
-      req,
-    });
-
-    res.json({ ok: true, restoredRequests: data.requests.length });
   });
 
   return router;

@@ -64,27 +64,16 @@ export function flushExcelNow(): void {
 
 function scheduleExcelFlush(): void {
   if (isHydratingExcel) return;
-  if (IS_SERVERLESS) {
-    try {
-      ensureStorageDirs();
-      writeDatabaseToExcel(rawDb, EXCEL_DB_PATH, MEDIA_DIR);
-    } catch (err) {
-      console.error('Serverless Excel DB sync error:', err);
-    }
-    return;
-  }
   if (pendingExcelTimer) {
     clearTimeout(pendingExcelTimer);
-  }
-  pendingExcelTimer = setTimeout(() => {
     pendingExcelTimer = null;
-    try {
-      ensureStorageDirs();
-      writeDatabaseToExcel(rawDb, EXCEL_DB_PATH, MEDIA_DIR);
-    } catch (err) {
-      console.error('Excel DB auto-sync error:', err);
-    }
-  }, 40);
+  }
+  try {
+    ensureStorageDirs();
+    writeDatabaseToExcel(rawDb, EXCEL_DB_PATH, MEDIA_DIR);
+  } catch (err) {
+    console.error('Excel DB sync error:', err);
+  }
 }
 
 const rawPrepare = rawDb.prepare.bind(rawDb);
@@ -133,7 +122,7 @@ CREATE TABLE IF NOT EXISTS roles (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   code TEXT NOT NULL UNIQUE,
   name TEXT NOT NULL,
-  access_level TEXT NOT NULL CHECK(access_level IN ('Admin', 'Security Officer', 'User')),
+  access_level TEXT NOT NULL CHECK(access_level IN ('Admin', 'Site Manager', 'Security Officer', 'User')),
   description TEXT NOT NULL,
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
@@ -161,10 +150,12 @@ CREATE TABLE IF NOT EXISTS users (
   employee_id TEXT NOT NULL UNIQUE,
   username TEXT NOT NULL UNIQUE,
   full_name TEXT NOT NULL,
+  cnic TEXT DEFAULT '',
   email TEXT NOT NULL UNIQUE,
   department TEXT NOT NULL,
   phone TEXT DEFAULT '',
   role_id INTEGER NOT NULL,
+  can_approve INTEGER NOT NULL DEFAULT 1,
   password_hash TEXT NOT NULL,
   password_salt TEXT NOT NULL,
   is_active INTEGER NOT NULL DEFAULT 1,
@@ -289,13 +280,23 @@ CREATE TABLE IF NOT EXISTS requests (
   security_remarks TEXT DEFAULT '',
   host_remarks TEXT DEFAULT '',
   status TEXT NOT NULL DEFAULT 'Submitted' CHECK(status IN (
-    'Draft', 'Submitted', 'Under Review', 'Approved', 'Rejected',
-    'Visitor Arrived', 'Checked In', 'In Meeting', 'Checked Out', 'Closed'
+    'Draft', 'Submitted', 'Under Review', 'Site Manager Approved', 'Security Officer Approved',
+    'Approved', 'Rejected', 'Visitor Arrived', 'Checked In', 'In Meeting', 'Checked Out', 'Closed'
   )),
   reviewed_by INTEGER DEFAULT NULL,
   reviewed_at TEXT DEFAULT NULL,
   approved_by INTEGER DEFAULT NULL,
   approved_at TEXT DEFAULT NULL,
+  site_manager_approved_by INTEGER DEFAULT NULL,
+  site_manager_approved_by_name TEXT DEFAULT '',
+  site_manager_approved_at TEXT DEFAULT NULL,
+  security_officer_approved_by INTEGER DEFAULT NULL,
+  security_officer_approved_by_name TEXT DEFAULT '',
+  security_officer_approved_at TEXT DEFAULT NULL,
+  rejected_by INTEGER DEFAULT NULL,
+  rejected_by_name TEXT DEFAULT '',
+  rejected_by_role TEXT DEFAULT '',
+  rejected_at TEXT DEFAULT NULL,
   pass_code TEXT DEFAULT NULL UNIQUE,
   client_offline_id TEXT DEFAULT NULL UNIQUE,
   created_at TEXT NOT NULL DEFAULT (datetime('now')),
@@ -441,8 +442,10 @@ export function initializeDatabase() {
       const roleCount = (rawDb.prepare('SELECT COUNT(*) as c FROM roles').get() as { c: number }).c;
       if (roleCount === 0) {
         seedDatabaseIfEmpty();
-        writeDatabaseToExcel(rawDb, EXCEL_DB_PATH, MEDIA_DIR);
+      } else {
+        syncRolesAndPermissions();
       }
+      writeDatabaseToExcel(rawDb, EXCEL_DB_PATH, MEDIA_DIR);
     } else {
       seedDatabaseIfEmpty();
       writeDatabaseToExcel(rawDb, EXCEL_DB_PATH, MEDIA_DIR);
@@ -461,7 +464,9 @@ export function reloadFromExcelDisk(): { loadedSheets: string[]; totalRowsLoaded
   isHydratingExcel = true;
   try {
     const buf = fs.readFileSync(EXCEL_DB_PATH);
-    return loadExcelBufferIntoDb(rawDb, buf, MEDIA_DIR, { preserveRedactedCredentials: true });
+    const res = loadExcelBufferIntoDb(rawDb, buf, MEDIA_DIR, { preserveRedactedCredentials: true });
+    syncRolesAndPermissions();
+    return res;
   } finally {
     isHydratingExcel = false;
   }
@@ -481,6 +486,7 @@ export async function importExcelWorkbook(buffer: Buffer): Promise<{ loadedSheet
     const result = loadExcelBufferIntoDb(rawDb, buffer, MEDIA_DIR, {
       preserveRedactedCredentials: true,
     });
+    syncRolesAndPermissions();
     writeDatabaseToExcel(rawDb, EXCEL_DB_PATH, MEDIA_DIR);
     return result;
   } finally {
@@ -503,96 +509,126 @@ export function getExcelDownloadBuffer(): Buffer {
   return buildAdminDownloadExcelBuffer(rawDb, MEDIA_DIR);
 }
 
-function seedDatabaseIfEmpty() {
-  const roleCount = (db.prepare('SELECT COUNT(*) as c FROM roles').get() as { c: number }).c;
-  if (roleCount > 0) return;
-
-  const insertRole = db.prepare(
-    'INSERT INTO roles (code, name, access_level, description) VALUES (?, ?, ?, ?)'
-  );
-  const rolesData = [
-    ['SECURITY_ADMIN', 'Security Administrator', 'Admin', 'Full system access, user management, configuration, audit logs, backups, and reports.'],
-    ['SECURITY_OFFICER', 'Security Officer', 'Security Officer', 'Review and approve/reject visitor requests, process gate check-in/check-out, print passes, manage gate records.'],
-    ['DEPT_REQUESTOR', 'Department Requestor', 'User', 'Create and submit visitor access requests, track approval status, and receive notifications.'],
-    ['HOST_EMPLOYEE', 'Host Employee', 'User', 'View incoming visitors assigned to host, confirm visitor arrival and departure, add host remarks.'],
-    ['MGMT_READONLY', 'Read-Only Management', 'User', 'Executive view of visitor analytics dashboards, trends, and downloadable PDF/Excel/CSV reports.'],
+function syncRolesAndPermissions() {
+  const rolesCatalog: [string, string, string, string][] = [
+    ['SECURITY_ADMIN', 'Admin', 'Admin', 'Create user accounts, manage approver authority, view all requests (no approval actions), and maintain Excel database.'],
+    ['SECURITY_OFFICER', 'Security Officer', 'Security Officer', 'View all requests, approve requests only after Site Manager approval, and manage gate check-in/check-out.'],
+    ['DEPT_REQUESTOR', 'Requester', 'User', 'Submit visitor access requests, track approval status and host details, and review request history.'],
+    ['HOST_EMPLOYEE', 'Host', 'User', 'View visitors requested under own name, confirm arrivals/departures, and submit visitor requests.'],
+    ['SITE_MANAGER', 'Site Manager', 'Site Manager', 'View all past and pending requests, submit requests, and grant first-stage Site Manager approval.'],
   ];
-  for (const r of rolesData) insertRole.run(...r);
 
-  const insertPerm = db.prepare('INSERT INTO permissions (code, module, description) VALUES (?, ?, ?)');
-  const permsData = [
-    ['requests:create', 'Requests', 'Create and save visitor access requests'],
+  for (const [code, name, accessLevel, description] of rolesCatalog) {
+    const existing = rawDb.prepare('SELECT id FROM roles WHERE code = ?').get(code) as { id: number } | undefined;
+    if (existing) {
+      rawDb.prepare('UPDATE roles SET name = ?, access_level = ?, description = ? WHERE id = ?').run(name, accessLevel, description, existing.id);
+    } else {
+      rawDb.prepare('INSERT INTO roles (code, name, access_level, description) VALUES (?, ?, ?, ?)').run(code, name, accessLevel, description);
+    }
+  }
+
+  // Remove unused legacy MGMT_READONLY role if no users reference it
+  const mgmtRole = rawDb.prepare("SELECT id FROM roles WHERE code = 'MGMT_READONLY'").get() as { id: number } | undefined;
+  if (mgmtRole) {
+    const mgmtUsers = (rawDb.prepare('SELECT COUNT(*) as c FROM users WHERE role_id = ?').get(mgmtRole.id) as { c: number }).c;
+    if (mgmtUsers === 0) {
+      rawDb.prepare('DELETE FROM roles WHERE id = ?').run(mgmtRole.id);
+    }
+  }
+
+  const permsData: [string, string, string][] = [
+    ['requests:create', 'Requests', 'Create and submit visitor access requests'],
     ['requests:view_all', 'Requests', 'View all plant visitor requests'],
     ['requests:view_own', 'Requests', 'View own submitted requests'],
     ['requests:approve', 'Workflow', 'Review, approve, or reject visitor requests'],
+    ['requests:approve_site_manager', 'Workflow', 'Site Manager first-stage approval/rejection of visitor requests'],
+    ['requests:approve_security_officer', 'Workflow', 'Security Officer final approval/rejection after Site Manager approval'],
     ['gate:checkin', 'Gate', 'Perform CNIC verification, photo/signature capture, and check-in'],
     ['gate:checkout', 'Gate', 'Record visitor & vehicle exit check-out'],
     ['gate:print_pass', 'Gate', 'Generate and print QR/Barcode visitor gate passes'],
     ['host:confirm', 'Host', 'Confirm visitor arrival and departure as host'],
-    ['reports:view', 'Reports', 'View analytics dashboards and reports'],
-    ['reports:export', 'Reports', 'Export PDF, Excel, and CSV reports'],
-    ['admin:users', 'Admin', 'Manage user accounts, roles, and lockouts'],
+    ['reports:view', 'Reports', 'View analytics dashboards and KPI summaries'],
+    ['admin:users', 'Admin', 'Manage user accounts, roles, and approver permissions'],
     ['admin:config', 'Admin', 'Modify plant security configuration'],
     ['admin:audit', 'Admin', 'Inspect security audit trails and login history'],
-    ['admin:backup', 'Admin', 'Create and restore SQLite database backups'],
+    ['admin:backup', 'Admin', 'Maintain and inspect Excel database workbook and backups'],
   ];
-  for (const p of permsData) insertPerm.run(...p);
 
-  const roleMap = new Map<string, number>();
-  for (const row of db.prepare('SELECT id, code FROM roles').all() as { id: number; code: string }[]) {
-    roleMap.set(row.code, row.id);
-  }
-  const permMap = new Map<string, number>();
-  for (const row of db.prepare('SELECT id, code FROM permissions').all() as { id: number; code: string }[]) {
-    permMap.set(row.code, row.id);
-  }
-
-  const assignPerms = db.prepare('INSERT INTO role_permissions (role_id, permission_id) VALUES (?, ?)');
-  const matrix: Record<string, string[]> = {
-    SECURITY_ADMIN: permsData.map((p) => p[0]),
-    SECURITY_OFFICER: [
-      'requests:create', 'requests:view_all', 'requests:approve',
-      'gate:checkin', 'gate:checkout', 'gate:print_pass', 'reports:view', 'reports:export',
-    ],
-    DEPT_REQUESTOR: ['requests:create', 'requests:view_own', 'reports:view'],
-    HOST_EMPLOYEE: ['requests:view_own', 'host:confirm', 'reports:view'],
-    MGMT_READONLY: ['requests:view_all', 'reports:view', 'reports:export'],
-  };
-  for (const [roleCode, codes] of Object.entries(matrix)) {
-    const rid = roleMap.get(roleCode)!;
-    for (const code of codes) {
-      assignPerms.run(rid, permMap.get(code)!);
+  for (const [code, mod, desc] of permsData) {
+    const existing = rawDb.prepare('SELECT id FROM permissions WHERE code = ?').get(code) as { id: number } | undefined;
+    if (existing) {
+      rawDb.prepare('UPDATE permissions SET module = ?, description = ? WHERE id = ?').run(mod, desc, existing.id);
+    } else {
+      rawDb.prepare('INSERT INTO permissions (code, module, description) VALUES (?, ?, ?)').run(code, mod, desc);
     }
   }
 
-  // Seed ONLY the single Security Administrator account; all other users must register first
-  const insertUser = db.prepare(`
-    INSERT INTO users (employee_id, username, full_name, email, department, phone, role_id, password_hash, password_salt)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `);
+  const roleMap = new Map<string, number>();
+  for (const row of rawDb.prepare('SELECT id, code FROM roles').all() as { id: number; code: string }[]) {
+    roleMap.set(row.code, row.id);
+  }
+  const permMap = new Map<string, number>();
+  for (const row of rawDb.prepare('SELECT id, code FROM permissions').all() as { id: number; code: string }[]) {
+    permMap.set(row.code, row.id);
+  }
 
-  const adminInitialPassword = process.env.ADMIN_INITIAL_PASSWORD || 'admin@1234';
-  const { hash: adminHash, salt: adminSalt } = hashPassword(adminInitialPassword);
-  insertUser.run(
-    'HPSL-0001',
-    'admin',
-    'Plant Security Administrator',
-    'admin@hpsl-plant.local',
-    'Plant Security HQ',
-    '+92-300-8410001',
-    roleMap.get('SECURITY_ADMIN')!,
-    adminHash,
-    adminSalt
-  );
+  const matrix: Record<string, string[]> = {
+    SECURITY_ADMIN: ['requests:view_all', 'reports:view', 'admin:users', 'admin:config', 'admin:audit', 'admin:backup'],
+    SECURITY_OFFICER: [
+      'requests:view_all',
+      'requests:approve_security_officer',
+      'gate:checkin',
+      'gate:checkout',
+      'gate:print_pass',
+      'reports:view',
+    ],
+    SITE_MANAGER: ['requests:create', 'requests:view_all', 'requests:approve_site_manager', 'reports:view'],
+    DEPT_REQUESTOR: ['requests:create', 'requests:view_own', 'reports:view'],
+    HOST_EMPLOYEE: ['requests:create', 'requests:view_own', 'host:confirm', 'reports:view'],
+  };
+
+  for (const [roleCode, codes] of Object.entries(matrix)) {
+    const rid = roleMap.get(roleCode);
+    if (!rid) continue;
+    rawDb.prepare('DELETE FROM role_permissions WHERE role_id = ?').run(rid);
+    for (const code of codes) {
+      const pid = permMap.get(code);
+      if (pid) {
+        rawDb.prepare('INSERT OR IGNORE INTO role_permissions (role_id, permission_id) VALUES (?, ?)').run(rid, pid);
+      }
+    }
+  }
+
+  const adminRoleId = roleMap.get('SECURITY_ADMIN');
+  if (adminRoleId) {
+    rawDb.prepare('UPDATE users SET can_approve = 0 WHERE role_id = ?').run(adminRoleId);
+  }
+
+  rawDb
+    .prepare(
+      "INSERT OR IGNORE INTO system_config (key, value, description) VALUES ('admin_alert_email', 'binteaqeel2004@gmail.com', 'Destination email notified whenever a new visitor request is submitted')"
+    )
+    .run();
+}
+
+function seedDatabaseIfEmpty() {
+  const roleCount = (db.prepare('SELECT COUNT(*) as c FROM roles').get() as { c: number }).c;
+  if (roleCount > 0) return;
+
+  syncRolesAndPermissions();
+
+  // No hardcoded admin credentials or env vars required:
+  // If no Excel workbook exists yet, the first-run Admin Setup flow claims the Admin account dynamically.
 
   // Seed System Config
-  const insertConfig = db.prepare('INSERT INTO system_config (key, value, description) VALUES (?, ?, ?)');
+  const insertConfig = db.prepare('INSERT OR IGNORE INTO system_config (key, value, description) VALUES (?, ?, ?)');
   const configs = [
     ['plant_name', 'HPSL Industrial Complex — Site A', 'Official facility name printed on gate passes and reports'],
     ['gate_identifier', 'MAIN-GATE-01', 'Primary security checkpoint identifier'],
+    ['admin_alert_email', 'binteaqeel2004@gmail.com', 'Destination email notified whenever a new visitor request is submitted'],
     ['max_failed_logins', '5', 'Failed password attempts before temporary account lockout'],
     ['lockout_minutes', '15', 'Account lockout duration in minutes'],
-    ['auto_backup_enabled', 'true', 'Automated daily hot SQLite backup schedule'],
+    ['auto_backup_enabled', 'true', 'Automated daily hot Excel backup schedule'],
     ['auto_backup_retention_days', '30', 'Days to retain local snapshot backups'],
     ['smtp_relay_host', 'localhost:25 (Offline Outbox Mode)', 'Local intranet SMTP relay for email alerts'],
     ['sms_gateway_mode', 'Modular Queue (Ready for GSM/API)', 'SMS dispatch integration mode'],
@@ -669,7 +705,7 @@ function seedDatabaseIfEmpty() {
 
   const seedRequests = [
     [
-      'HPSL-VR-20261120-1001', today, '08:05', 1, 'Plant Security Administrator', 'Process Engineering', 'HPSL-0001',
+      'HPSL-VR-20261120-1001', today, '08:05', null, 'Plant Security Administrator', 'Process Engineering', 'HPSL-0001',
       1, 'Muhammad Usman Khan', null, 'Bilal Ahmed', 'Siemens Pakistan Engineering', 'Lead Turbine Engineer',
       '0300-4129881', 'usman.khan@siemens-partner.local', '35202-4819203-1', '2030-08-14', 'Contractor',
       today, '09:00', today, '17:00', 'Steam turbine vibration diagnostics and governor calibration', 'Turbine Unit-2 Preventive Maintenance',
@@ -678,10 +714,10 @@ function seedDatabaseIfEmpty() {
       'Power House & Turbine Hall', 'Building B-02', 'Ground Floor', 'Control Bay 2', 1, 1, 1,
       1, 1, 0, 0,
       'Must wear FR coveralls, steel-toe boots, and ear protection.', 'CNIC verified at Main Gate; safety briefing completed.', 'Escort assigned for Turbine Bay.',
-      'Checked In', 1, `${today}T08:25:00`, 1, `${today}T08:30:00`, passToken('1001')
+      'Checked In', null, `${today}T08:25:00`, null, `${today}T08:30:00`, passToken('1001')
     ],
     [
-      'HPSL-VR-20261120-1002', today, '08:20', 1, 'Plant Security Administrator', 'Process Engineering', 'HPSL-0001',
+      'HPSL-VR-20261120-1002', today, '08:20', null, 'Plant Security Administrator', 'Process Engineering', 'HPSL-0001',
       2, 'Zainab Tariq', null, 'Nadia Farooq', 'SGS Inspection Services', 'ISO Lead Auditor',
       '0321-8891204', 'zainab.tariq@sgs-audit.local', '35201-7721904-2', '2029-11-20', 'Auditor',
       today, '10:00', today, '16:00', 'Annual ISO 45001 Occupational Health & Safety Surveillance Audit', 'ISO 45001 Surveillance Audit',
@@ -690,10 +726,10 @@ function seedDatabaseIfEmpty() {
       'HSE Compliance Wing', 'Admin Block A', '2nd Floor', 'Conference Room 204', 0, 1, 0,
       1, 1, 0, 0,
       'Visitor requires escort to chemical storage perimeter during afternoon walkthrough.', 'Pre-cleared for Admin Block & HSE Lab.', 'Confirmed audit agenda.',
-      'In Meeting', 1, `${today}T08:40:00`, 1, `${today}T08:45:00`, passToken('1002')
+      'In Meeting', null, `${today}T08:40:00`, null, `${today}T08:45:00`, passToken('1002')
     ],
     [
-      'HPSL-VR-20261120-1003', today, '08:45', 1, 'Plant Security Administrator', 'Utilities & Power Plant', 'HPSL-0001',
+      'HPSL-VR-20261120-1003', today, '08:45', null, 'Plant Security Administrator', 'Utilities & Power Plant', 'HPSL-0001',
       3, 'Faisal Mehmood', null, 'Bilal Ahmed', 'Atlas Industrial Logistics', 'Fleet Supervisor',
       '0333-2190443', 'faisal.m@atlaslogistics.local', '42101-9938122-5', '2031-03-11', 'Vendor',
       today, '11:30', today, '13:30', 'Delivery of high-pressure boiler feedwater valve assembly', 'Valve Spare Parts Delivery',
@@ -702,10 +738,10 @@ function seedDatabaseIfEmpty() {
       'Central Warehouse', 'Warehouse W-04', 'Ground Floor', 'Receiving Bay 3', 0, 0, 1,
       0, 1, 0, 0,
       'Weighbridge inspection required before unloading.', 'Approved for Warehouse Gate B.', '',
-      'Approved', 1, `${today}T09:00:00`, 1, `${today}T09:02:00`, passToken('1003')
+      'Approved', null, `${today}T09:00:00`, null, `${today}T09:02:00`, passToken('1003')
     ],
     [
-      'HPSL-VR-20261120-1004', today, '09:10', 1, 'Plant Security Administrator', 'Process Engineering', 'HPSL-0001',
+      'HPSL-VR-20261120-1004', today, '09:10', null, 'Plant Security Administrator', 'Process Engineering', 'HPSL-0001',
       4, 'Brig (R) Hamid Raza', null, 'Nadia Farooq', 'Provincial EPA Directorate', 'Chief Compliance Inspector',
       '0301-5519201', 'h.raza@epa-gov.local', '61101-3349182-7', '2028-06-30', 'Government Official',
       today, '13:00', today, '15:30', 'Stack emission and effluent treatment plant verification', 'Environmental Compliance Inspection',
@@ -717,7 +753,7 @@ function seedDatabaseIfEmpty() {
       'Submitted', null, null, null, null, null
     ],
     [
-      'HPSL-VR-20261120-1005', today, '09:20', 1, 'Plant Security Administrator', 'Process Engineering', 'HPSL-0001',
+      'HPSL-VR-20261120-1005', today, '09:20', null, 'Plant Security Administrator', 'Process Engineering', 'HPSL-0001',
       5, 'Sanaullah Butt', null, 'Bilal Ahmed', 'Descon Automation Pvt Ltd', 'PLC Commissioning Specialist',
       '0345-6182930', 'sanaullah@descon-auto.local', '37405-6628190-3', '2027-01-19', 'Contractor',
       today, '12:00', today, '18:00', 'Emergency SCADA interlock firmware patch on Compressor Station', 'SCADA Interlock Update',
@@ -726,10 +762,10 @@ function seedDatabaseIfEmpty() {
       'Compressor Control Room', 'Building C-01', '1st Floor', 'DCS Rack Room', 1, 1, 1,
       0, 1, 0, 0,
       'USB media scan mandatory at security desk before DCS room entry.', 'Under security vetting for restricted DCS zone.', '',
-      'Under Review', 1, `${today}T09:25:00`, null, null, null
+      'Under Review', null, `${today}T09:25:00`, null, null, null
     ],
     [
-      'HPSL-VR-20261120-1006', today, '07:50', 1, 'Plant Security Administrator', 'Utilities & Power Plant', 'HPSL-0001',
+      'HPSL-VR-20261120-1006', today, '07:50', null, 'Plant Security Administrator', 'Utilities & Power Plant', 'HPSL-0001',
       6, 'Imran Haider', null, 'Bilal Ahmed', 'PetroChem Supply Corp', 'Regional Account Director',
       '0300-9918273', 'imran.h@petrochem.local', '35202-1192837-9', '2030-05-02', 'Customer',
       today, '10:30', today, '12:30', 'Q4 feedstock supply contract alignment', 'Annual Supply Agreement Review',
@@ -738,10 +774,10 @@ function seedDatabaseIfEmpty() {
       'Executive Administration', 'Admin Block A', '3rd Floor', 'Boardroom 301', 0, 0, 0,
       0, 1, 0, 0,
       'Waiting at Main Gate reception.', 'Visitor arrived at Gate 1 reception.', '',
-      'Visitor Arrived', 1, `${today}T08:00:00`, 1, `${today}T08:05:00`, passToken('1006')
+      'Visitor Arrived', null, `${today}T08:00:00`, null, `${today}T08:05:00`, passToken('1006')
     ],
     [
-      'HPSL-VR-20261119-0991', yesterday, '09:00', 1, 'Plant Security Administrator', 'Process Engineering', 'HPSL-0001',
+      'HPSL-VR-20261119-0991', yesterday, '09:00', null, 'Plant Security Administrator', 'Process Engineering', 'HPSL-0001',
       7, 'Waqas Ali', null, 'Nadia Farooq', 'National Fire & Safety', 'Hydrant Technician',
       '0312-7748192', 'waqas@nfs.local', '34101-8837162-1', '2026-10-01', 'Vendor',
       yesterday, '10:00', yesterday, '16:00', 'Fire hydrant pressure testing across Tank Farm', 'Quarterly Hydrant Pressure Test',
@@ -750,10 +786,10 @@ function seedDatabaseIfEmpty() {
       'Tank Farm Perimeter', 'Safety Zone S-1', 'Outdoor', 'Hydrant Loop B', 1, 1, 1,
       0, 1, 0, 0,
       'Work permit #PTW-882 attached.', 'Rejected: Visitor CNIC expired on 2026-10-01. Renewal required.', '',
-      'Rejected', 1, `${yesterday}T09:15:00`, null, null, null
+      'Rejected', null, `${yesterday}T09:15:00`, null, null, null
     ],
     [
-      'HPSL-VR-20261118-0974', twoDaysAgo, '08:30', 1, 'Plant Security Administrator', 'Process Engineering', 'HPSL-0001',
+      'HPSL-VR-20261118-0974', twoDaysAgo, '08:30', null, 'Plant Security Administrator', 'Process Engineering', 'HPSL-0001',
       8, 'Farhan Javed', null, 'Bilal Ahmed', 'Engro Polymer Solutions', 'Supply Chain Manager',
       '0322-4410982', 'farhan.j@engropolymer.local', '35201-5543219-5', '2029-09-15', 'Customer',
       twoDaysAgo, '09:30', twoDaysAgo, '14:00', 'Bulk resin dispatch scheduling and packaging audit', 'Dispatch Operations Audit',
@@ -762,10 +798,10 @@ function seedDatabaseIfEmpty() {
       'Packaging & Dispatch', 'Building D-01', 'Ground Floor', 'Logistics Office', 0, 0, 1,
       1, 1, 0, 0,
       'Completed without incident.', 'Badge returned at Main Gate.', 'Departure confirmed by host.',
-      'Closed', 1, `${twoDaysAgo}T08:40:00`, 1, `${twoDaysAgo}T08:45:00`, `HPSL-PASS-${twoDaysAgo.replace(/-/g, '')}-0974`
+      'Closed', null, `${twoDaysAgo}T08:40:00`, null, `${twoDaysAgo}T08:45:00`, `HPSL-PASS-${twoDaysAgo.replace(/-/g, '')}-0974`
     ],
     [
-      'HPSL-VR-20261119-0995', yesterday, '13:00', 1, 'Plant Security Administrator', 'Utilities & Power Plant', 'HPSL-0001',
+      'HPSL-VR-20261119-0995', yesterday, '13:00', null, 'Plant Security Administrator', 'Utilities & Power Plant', 'HPSL-0001',
       1, 'Muhammad Usman Khan', null, 'Bilal Ahmed', 'Siemens Pakistan Engineering', 'Lead Turbine Engineer',
       '0300-4129881', 'usman.khan@siemens-partner.local', '35202-4819203-1', '2030-08-14', 'Contractor',
       yesterday, '14:00', yesterday, '17:00', 'Pre-maintenance walkdown for Unit-2', 'Turbine Walkdown',
@@ -774,10 +810,10 @@ function seedDatabaseIfEmpty() {
       'Power House & Turbine Hall', 'Building B-02', 'Ground Floor', 'Control Bay 2', 1, 1, 1,
       0, 1, 0, 0,
       '', 'Checked out cleanly.', 'Confirmed exit.',
-      'Checked Out', 1, `${yesterday}T13:10:00`, 1, `${yesterday}T13:12:00`, `HPSL-PASS-${yesterday.replace(/-/g, '')}-0995`
+      'Checked Out', null, `${yesterday}T13:10:00`, null, `${yesterday}T13:12:00`, `HPSL-PASS-${yesterday.replace(/-/g, '')}-0995`
     ],
     [
-      'HPSL-VR-20261025-0812', lastMonth, '09:00', 1, 'Plant Security Administrator', 'Process Engineering', 'HPSL-0001',
+      'HPSL-VR-20261025-0812', lastMonth, '09:00', null, 'Plant Security Administrator', 'Process Engineering', 'HPSL-0001',
       3, 'Faisal Mehmood', null, 'Bilal Ahmed', 'Atlas Industrial Logistics', 'Fleet Supervisor',
       '0333-2190443', 'faisal.m@atlaslogistics.local', '42101-9938122-5', '2031-03-11', 'Vendor',
       lastMonth, '10:00', lastMonth, '12:00', 'Catalyst drum delivery', 'Catalyst Delivery',
@@ -786,10 +822,10 @@ function seedDatabaseIfEmpty() {
       'Central Warehouse', 'Warehouse W-04', 'Ground Floor', 'Receiving Bay 1', 0, 0, 1,
       0, 0, 0, 0,
       'Approval expired without visitor arrival.', 'Auto-flagged as expired approval.', '',
-      'Approved', 1, `${lastMonth}T09:10:00`, 1, `${lastMonth}T09:12:00`, `HPSL-PASS-${lastMonth.replace(/-/g, '')}-0812`
+      'Approved', null, `${lastMonth}T09:10:00`, null, `${lastMonth}T09:12:00`, `HPSL-PASS-${lastMonth.replace(/-/g, '')}-0812`
     ],
     [
-      'HPSL-VR-20261121-1010', tomorrow, '10:00', 1, 'Plant Security Administrator', 'Process Engineering', 'HPSL-0001',
+      'HPSL-VR-20261121-1010', tomorrow, '10:00', null, 'Plant Security Administrator', 'Process Engineering', 'HPSL-0001',
       5, 'Sanaullah Butt', null, 'Bilal Ahmed', 'Descon Automation Pvt Ltd', 'PLC Commissioning Specialist',
       '0345-6182930', 'sanaullah@descon-auto.local', '37405-6628190-3', '2027-01-19', 'Contractor',
       tomorrow, '09:30', tomorrow, '16:30', 'Draft request for scheduled DCS backup testing', 'DCS Failover Drill',
@@ -818,23 +854,23 @@ function seedDatabaseIfEmpty() {
 
   insertCheckIn.run(
     1, 1, 1, passToken('1001'), 'HPSL1001', 'GATE-B-041', 1,
-    1, `${today}T09:04:00`, `${today}T09:04:00`, 1, `${today}T09:09:00`, 1,
+    null, `${today}T09:04:00`, `${today}T09:04:00`, 1, `${today}T09:09:00`, null,
     0, null, null, null, null, null, 'CNIC original inspected. Hardhat & FR suit verified.'
   );
   insertCheckIn.run(
     2, 2, 1, passToken('1002'), 'HPSL1002', 'GATE-A-019', 1,
-    1, `${today}T09:52:00`, '', 1, `${today}T09:58:00`, 1,
+    null, `${today}T09:52:00`, '', 1, `${today}T09:58:00`, null,
     0, null, null, null, null, null, 'Audit escort met visitor at Admin reception.'
   );
   insertCheckIn.run(
     8, 8, 1, `HPSL-PASS-${twoDaysAgo.replace(/-/g, '')}-0974`, 'HPSL0974', 'GATE-A-004', 1,
-    1, `${twoDaysAgo}T09:28:00`, '', 1, `${twoDaysAgo}T09:32:00`, 1,
-    1, `${twoDaysAgo}T13:55:00`, 1, 1, `${twoDaysAgo}T14:04:00`, '', 'Badge returned.'
+    null, `${twoDaysAgo}T09:28:00`, '', 1, `${twoDaysAgo}T09:32:00`, null,
+    1, `${twoDaysAgo}T13:55:00`, null, null, `${twoDaysAgo}T14:04:00`, '', 'Badge returned.'
   );
   insertCheckIn.run(
     9, 1, 1, `HPSL-PASS-${yesterday.replace(/-/g, '')}-0995`, 'HPSL0995', 'GATE-B-038', 1,
-    1, `${yesterday}T14:02:00`, `${yesterday}T14:02:00`, 1, `${yesterday}T14:06:00`, 1,
-    1, `${yesterday}T17:02:00`, 1, 1, `${yesterday}T17:10:00`, `${yesterday}T17:10:00`, 'Vehicle inspected on exit.'
+    null, `${yesterday}T14:02:00`, `${yesterday}T14:02:00`, 1, `${yesterday}T14:06:00`, null,
+    1, `${yesterday}T17:02:00`, null, null, `${yesterday}T17:10:00`, `${yesterday}T17:10:00`, 'Vehicle inspected on exit.'
   );
 
   // Seed Notifications
@@ -842,17 +878,17 @@ function seedDatabaseIfEmpty() {
     INSERT INTO notifications (user_id, target_role, request_id, channel, event_type, title, message, recipient_address, delivery_status, is_read)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
-  insertNotif.run(1, 'SECURITY_ADMIN', 1, 'LOCAL', 'VISITOR_ARRIVAL', 'Visitor Checked In: Muhammad Usman Khan', 'Siemens Pakistan Engineering visitor checked in at Main Gate for Turbine Unit-2 Preventive Maintenance.', 'admin@hpsl-plant.local', 'SENT', 0);
+  insertNotif.run(null, 'SECURITY_ADMIN', 1, 'LOCAL', 'VISITOR_ARRIVAL', 'Visitor Checked In: Muhammad Usman Khan', 'Siemens Pakistan Engineering visitor checked in at Main Gate for Turbine Unit-2 Preventive Maintenance.', 'binteaqeel2004@gmail.com', 'SENT', 0);
   insertNotif.run(null, 'SECURITY_OFFICER', 4, 'LOCAL', 'NEW_REQUEST', 'Emergency Priority Request Submitted', 'HPSL-VR-20261120-1004 (Provincial EPA Directorate) requires immediate security review.', 'gate-security@hpsl-plant.local', 'SENT', 0);
   insertNotif.run(null, 'HOST_EMPLOYEE', 6, 'LOCAL', 'VISITOR_ARRIVED_GATE', 'Visitor Waiting at Gate: Imran Haider', 'PetroChem Supply Corp visitor has arrived at Gate 1 Reception for Boardroom 301.', '', 'SENT', 0);
-  insertNotif.run(null, 'DEPT_REQUESTOR', 7, 'EMAIL', 'REQUEST_REJECTED', 'Visitor Request Rejected: Waqas Ali', 'Request HPSL-VR-20261119-0991 rejected due to expired CNIC (2026-10-01).', '', 'QUEUED_OFFLINE', 1);
+  insertNotif.run(null, 'DEPT_REQUESTOR', 7, 'EMAIL', 'REQUEST_REJECTED', 'Visitor Request Rejected: Waqas Ali', 'Request HPSL-VR-20261119-0991 rejected due to expired CNIC (2026-10-01).', '', 'SENT', 1);
 
   // Seed Audit Logs
   const insertAudit = db.prepare(`
     INSERT INTO audit_logs (user_id, username, role_code, action, entity_type, entity_id, details, ip_address, user_agent)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
-  insertAudit.run(1, 'admin', 'SECURITY_ADMIN', 'SYSTEM_INIT', 'SYSTEM', 'HPSL-DB', 'Initialized Excel-backed database schema, RBAC roles, and Admin-only bootstrap policy.', '127.0.0.1', 'HPSL-Server');
+  insertAudit.run(null, 'system', 'SECURITY_ADMIN', 'SYSTEM_INIT', 'SYSTEM', 'HPSL-DB', 'Initialized Excel-backed database schema, RBAC roles, and Admin-only account provisioning policy.', '127.0.0.1', 'HPSL-Server');
 }
 
 export async function createDatabaseBackup(label = 'manual'): Promise<{ fileName: string; filePath: string; sizeBytes: number }> {

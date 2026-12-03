@@ -1,19 +1,19 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   CheckSquare,
   ChevronLeft,
   ChevronRight,
-  Download,
   Eye,
   Filter,
   ShieldCheck,
+  UserCheck,
   X,
   XCircle,
 } from 'lucide-react';
 import { apiFetch } from '../lib/apiClient';
-import { exportRequestsToCSV } from '../lib/exportUtils';
-import type { AttachmentItem, PriorityLevel, User, VisitorRequest, VisitorType, WorkflowStatus } from '../types';
-import { PriorityIndicator, StatusIndicator } from './StatusIndicator';
+import type { AttachmentItem, User, VisitorRequest, VisitorType, WorkflowStatus } from '../types';
+import { StatusIndicator } from './StatusIndicator';
 
 interface RequestsListViewProps {
   user: User;
@@ -26,10 +26,10 @@ interface RequestsListViewProps {
 }
 
 const ALL_STATUSES: WorkflowStatus[] = [
-  'Draft',
   'Submitted',
   'Under Review',
-  'Approved',
+  'Site Manager Approved',
+  'Security Officer Approved',
   'Rejected',
   'Visitor Arrived',
   'Checked In',
@@ -48,8 +48,6 @@ const VISITOR_TYPES: VisitorType[] = [
   'Other',
 ];
 
-const PRIORITIES: PriorityLevel[] = ['Low', 'Medium', 'High', 'Emergency'];
-
 export const RequestsListView: React.FC<RequestsListViewProps> = ({
   user,
   requests,
@@ -61,7 +59,6 @@ export const RequestsListView: React.FC<RequestsListViewProps> = ({
 }) => {
   const [statusFilter, setStatusFilter] = useState<string>('');
   const [typeFilter, setTypeFilter] = useState<string>('');
-  const [priorityFilter, setPriorityFilter] = useState<string>('');
   const [page, setPage] = useState(1);
   const [selectedIds, setSelectedIds] = useState<number[]>([]);
   const [remarksInput, setRemarksInput] = useState('');
@@ -98,15 +95,21 @@ export const RequestsListView: React.FC<RequestsListViewProps> = ({
     };
   }, [selectedRequest?.id]);
 
-  const canApprove = user.permissions.includes('requests:approve');
-  const canExport = user.permissions.includes('reports:export');
+  const isAdmin = user.role_code === 'SECURITY_ADMIN';
+  const isSiteManager =
+    !isAdmin &&
+    (user.role_code === 'SITE_MANAGER' || user.permissions.includes('requests:approve_site_manager'));
+  const isSecurityOfficer =
+    !isAdmin &&
+    (user.role_code === 'SECURITY_OFFICER' || user.permissions.includes('requests:approve_security_officer'));
+  const approvalAuthorityEnabled = user.can_approve !== 0;
+  const canBulkAct = (isSiteManager || isSecurityOfficer) && approvalAuthorityEnabled;
 
   const filtered = useMemo(() => {
     const q = globalSearch.trim().toLowerCase();
     return requests.filter((r) => {
       if (statusFilter && r.status !== statusFilter) return false;
       if (typeFilter && r.visitor_type !== typeFilter) return false;
-      if (priorityFilter && r.priority_level !== priorityFilter) return false;
       if (q) {
         const hay = [
           r.request_number,
@@ -123,7 +126,7 @@ export const RequestsListView: React.FC<RequestsListViewProps> = ({
       }
       return true;
     });
-  }, [requests, statusFilter, typeFilter, priorityFilter, globalSearch]);
+  }, [requests, statusFilter, typeFilter, globalSearch]);
 
   const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize));
   const safePage = Math.min(page, totalPages);
@@ -143,7 +146,7 @@ export const RequestsListView: React.FC<RequestsListViewProps> = ({
     setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
   };
 
-  const handleBulkAction = async (action: 'approve' | 'reject' | 'close') => {
+  const handleBulkAction = async (action: 'approve' | 'reject') => {
     if (selectedIds.length === 0) return;
     setActionMsg(null);
     try {
@@ -155,7 +158,7 @@ export const RequestsListView: React.FC<RequestsListViewProps> = ({
       const data = await res.json().catch(() => ({}));
       if (res.ok) {
         setSelectedIds([]);
-        setActionMsg(`Bulk action (${action}) completed.`);
+        setActionMsg(`Bulk ${action} processed ${data.processed ?? 0} request(s).`);
         onRefresh();
       } else {
         setActionMsg(data.error || 'Bulk action failed.');
@@ -191,6 +194,14 @@ export const RequestsListView: React.FC<RequestsListViewProps> = ({
     }
   };
 
+  const activeDetail = fullRequest || selectedRequest;
+  const canGatePass =
+    isSecurityOfficer &&
+    activeDetail &&
+    ['Security Officer Approved', 'Approved', 'Visitor Arrived', 'Checked In', 'In Meeting'].includes(
+      activeDetail.status
+    );
+
   return (
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
@@ -199,19 +210,14 @@ export const RequestsListView: React.FC<RequestsListViewProps> = ({
             Visitor Access Request Ledger
           </h1>
           <p className="text-sm text-slate-600 dark:text-slate-400 mt-0.5">
-            {filtered.length} matching records across all workflow stages
+            {filtered.length} matching records maintained in the live Excel database
           </p>
         </div>
 
-        {canExport && (
-          <button
-            type="button"
-            onClick={() => exportRequestsToCSV(filtered)}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3.5 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 self-start cursor-pointer"
-          >
-            <Download className="w-3.5 h-3.5" />
-            Export Filtered CSV
-          </button>
+        {isAdmin && (
+          <span className="rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 self-start">
+            Admin Mode: View-Only
+          </span>
         )}
       </div>
 
@@ -232,7 +238,9 @@ export const RequestsListView: React.FC<RequestsListViewProps> = ({
         >
           <option value="">All Statuses</option>
           {ALL_STATUSES.map((s) => (
-            <option key={s} value={s}>{s}</option>
+            <option key={s} value={s}>
+              {s}
+            </option>
           ))}
         </select>
 
@@ -247,32 +255,18 @@ export const RequestsListView: React.FC<RequestsListViewProps> = ({
         >
           <option value="">All Visitor Types</option>
           {VISITOR_TYPES.map((t) => (
-            <option key={t} value={t}>{t}</option>
+            <option key={t} value={t}>
+              {t}
+            </option>
           ))}
         </select>
 
-        <select
-          value={priorityFilter}
-          onChange={(e) => {
-            setPriorityFilter(e.target.value);
-            setPage(1);
-          }}
-          aria-label="Filter by Priority"
-          className="rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-1.5 text-xs text-slate-800 dark:text-slate-200"
-        >
-          <option value="">All Priorities</option>
-          {PRIORITIES.map((p) => (
-            <option key={p} value={p}>{p}</option>
-          ))}
-        </select>
-
-        {(statusFilter || typeFilter || priorityFilter) && (
+        {(statusFilter || typeFilter) && (
           <button
             type="button"
             onClick={() => {
               setStatusFilter('');
               setTypeFilter('');
-              setPriorityFilter('');
               setPage(1);
             }}
             className="text-xs font-medium text-amber-700 dark:text-amber-400 hover:underline cursor-pointer"
@@ -281,8 +275,8 @@ export const RequestsListView: React.FC<RequestsListViewProps> = ({
           </button>
         )}
 
-        {/* Bulk Action Bar */}
-        {canApprove && selectedIds.length > 0 && (
+        {/* Bulk Action Bar (Site Manager & Security Officer when enabled) */}
+        {canBulkAct && selectedIds.length > 0 && (
           <div className="ml-auto flex flex-wrap items-center gap-2">
             <span className="font-mono text-xs font-semibold text-slate-700 dark:text-slate-300">
               {selectedIds.length} selected
@@ -292,7 +286,7 @@ export const RequestsListView: React.FC<RequestsListViewProps> = ({
               onClick={() => handleBulkAction('approve')}
               className="rounded-md bg-emerald-700 px-2.5 py-1 text-xs font-semibold text-white hover:bg-emerald-600 cursor-pointer"
             >
-              Bulk Approve
+              {isSiteManager ? 'Bulk Site Manager Approve' : 'Bulk Security Approve'}
             </button>
             <button
               type="button"
@@ -300,13 +294,6 @@ export const RequestsListView: React.FC<RequestsListViewProps> = ({
               className="rounded-md bg-red-700 px-2.5 py-1 text-xs font-semibold text-white hover:bg-red-600 cursor-pointer"
             >
               Bulk Reject
-            </button>
-            <button
-              type="button"
-              onClick={() => handleBulkAction('close')}
-              className="rounded-md bg-slate-700 px-2.5 py-1 text-xs font-semibold text-white hover:bg-slate-600 cursor-pointer"
-            >
-              Bulk Close
             </button>
           </div>
         )}
@@ -329,7 +316,7 @@ export const RequestsListView: React.FC<RequestsListViewProps> = ({
             <table className="w-full text-left border-collapse text-sm">
               <thead>
                 <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 text-xs font-semibold text-slate-600 dark:text-slate-400">
-                  {canApprove && (
+                  {canBulkAct && (
                     <th className="py-3 px-4 w-10">
                       <input
                         type="checkbox"
@@ -342,10 +329,9 @@ export const RequestsListView: React.FC<RequestsListViewProps> = ({
                   <th className="py-3 px-4">Request ID</th>
                   <th className="py-3 px-4">Visitor &amp; CNIC</th>
                   <th className="py-3 px-4">Company &amp; Type</th>
-                  <th className="py-3 px-4">Host &amp; Zone</th>
-                  <th className="py-3 px-4">Schedule</th>
+                  <th className="py-3 px-4">Host Details &amp; Area</th>
+                  <th className="py-3 px-4">Date In / Out</th>
                   <th className="py-3 px-4">Vehicle</th>
-                  <th className="py-3 px-4">Priority</th>
                   <th className="py-3 px-4">Status</th>
                   <th className="py-3 px-4 text-right">Inspect</th>
                 </tr>
@@ -356,7 +342,7 @@ export const RequestsListView: React.FC<RequestsListViewProps> = ({
                     key={r.id}
                     className="hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors"
                   >
-                    {canApprove && (
+                    {canBulkAct && (
                       <td className="py-3 px-4">
                         <input
                           type="checkbox"
@@ -376,25 +362,28 @@ export const RequestsListView: React.FC<RequestsListViewProps> = ({
                     <td className="py-3 px-4">
                       <div className="text-slate-800 dark:text-slate-200">{r.visitor_company_name}</div>
                       <div className="text-xs text-slate-500 dark:text-slate-400">
-                        {r.visitor_type} · {r.number_of_visitors} pax
+                        {r.visitor_type} {r.visitor_designation && `· ${r.visitor_designation}`}
                       </div>
                     </td>
                     <td className="py-3 px-4">
-                      <div className="text-slate-800 dark:text-slate-200">{r.visitor_host_name}</div>
-                      <div className="text-xs text-slate-500 dark:text-slate-400">{r.visiting_area}</div>
+                      <div className="font-medium text-slate-800 dark:text-slate-200">{r.visitor_host_name}</div>
+                      <div className="text-xs text-slate-500 dark:text-slate-400">
+                        {[r.host_phone, r.visiting_area].filter(Boolean).join(' · ')}
+                      </div>
                     </td>
                     <td className="py-3 px-4 font-mono text-xs text-slate-600 dark:text-slate-300 whitespace-nowrap">
-                      <div>{r.arrival_date}</div>
-                      <div className="text-slate-400">{r.arrival_time} - {r.departure_time}</div>
+                      <div>In: {r.arrival_date}</div>
+                      <div className="text-slate-400">Out: {r.departure_date}</div>
                     </td>
                     <td className="py-3 px-4 font-mono text-xs text-slate-700 dark:text-slate-300 whitespace-nowrap">
                       {r.vehicle_number || '-'}
                     </td>
                     <td className="py-3 px-4">
-                      <PriorityIndicator priority={r.priority_level} />
-                    </td>
-                    <td className="py-3 px-4">
-                      <StatusIndicator status={r.status} />
+                      <StatusIndicator
+                        status={r.status}
+                        rejectedByName={r.rejected_by_name}
+                        rejectedByRole={r.rejected_by_role}
+                      />
                     </td>
                     <td className="py-3 px-4 text-right">
                       <button
@@ -441,21 +430,24 @@ export const RequestsListView: React.FC<RequestsListViewProps> = ({
         </div>
       </div>
 
-      {/* Request Inspection & Workflow Modal */}
-      {selectedRequest && (
+      {/* Request Inspection & Two-Stage Approval Modal */}
+      {activeDetail && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
           <div className="w-full max-w-4xl max-h-[90vh] rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xl flex flex-col overflow-hidden">
             <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
               <div>
-                <div className="flex items-center gap-3">
+                <div className="flex flex-wrap items-center gap-3">
                   <span className="font-mono text-base font-bold text-slate-900 dark:text-white">
-                    {selectedRequest.request_number}
+                    {activeDetail.request_number}
                   </span>
-                  <StatusIndicator status={selectedRequest.status} />
-                  <PriorityIndicator priority={selectedRequest.priority_level} />
+                  <StatusIndicator
+                    status={activeDetail.status}
+                    rejectedByName={activeDetail.rejected_by_name}
+                    rejectedByRole={activeDetail.rejected_by_role}
+                  />
                 </div>
                 <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-                  Submitted by {selectedRequest.requestor_name} ({selectedRequest.requestor_employee_id}) · {selectedRequest.department}
+                  Submitted on {activeDetail.entry_date} by {activeDetail.requestor_name} · {activeDetail.department}
                 </p>
               </div>
               <button
@@ -474,106 +466,118 @@ export const RequestsListView: React.FC<RequestsListViewProps> = ({
                   <h3 className="text-xs font-semibold text-slate-500 dark:text-slate-400">
                     Visitor &amp; Identification
                   </h3>
-                  <p className="font-semibold text-slate-900 dark:text-white">{selectedRequest.visitor_name}</p>
+                  <p className="font-semibold text-slate-900 dark:text-white">{activeDetail.visitor_name}</p>
                   <p className="text-xs text-slate-600 dark:text-slate-300">
-                    {selectedRequest.visitor_designation || selectedRequest.visitor_type} · {selectedRequest.visitor_company_name}
+                    {activeDetail.visitor_company_name} · {activeDetail.visitor_type}
+                    {activeDetail.visitor_designation && ` · ${activeDetail.visitor_designation}`}
                   </p>
                   <p className="font-mono text-xs text-slate-700 dark:text-slate-300">
-                    CNIC: {selectedRequest.cnic_number} (Exp: {selectedRequest.cnic_expiry_date})
+                    CNIC: {activeDetail.cnic_number}
                   </p>
                   <p className="font-mono text-xs text-slate-600 dark:text-slate-400">
-                    Phone: {selectedRequest.visitor_contact_number} {selectedRequest.visitor_email && `· ${selectedRequest.visitor_email}`}
+                    Contact: {activeDetail.visitor_contact_number}
                   </p>
                 </div>
 
                 <div className="space-y-2 border border-slate-200 dark:border-slate-800 rounded-lg p-4">
                   <h3 className="text-xs font-semibold text-slate-500 dark:text-slate-400">
-                    Plant Access &amp; Host Assignment
+                    Host Details &amp; Visiting Zone
                   </h3>
                   <p className="font-semibold text-slate-900 dark:text-white">
-                    Host: {selectedRequest.visitor_host_name}
+                    Host: {activeDetail.visitor_host_name}
                   </p>
                   <p className="text-xs text-slate-600 dark:text-slate-300">
-                    Zone: {selectedRequest.visiting_area} · {selectedRequest.building} {selectedRequest.floor && `· ${selectedRequest.floor}`}
+                    {[activeDetail.host_department, activeDetail.host_phone, activeDetail.host_email]
+                      .filter(Boolean)
+                      .join(' · ') || 'Registered Host Employee'}
+                  </p>
+                  <p className="text-xs text-slate-600 dark:text-slate-300">
+                    Area: {activeDetail.visiting_area} · {activeDetail.building}
+                    {activeDetail.floor && ` · ${activeDetail.floor}`}
+                    {activeDetail.specific_office && ` · ${activeDetail.specific_office}`}
                   </p>
                   <p className="font-mono text-xs text-slate-600 dark:text-slate-400">
-                    Window: {selectedRequest.arrival_date} {selectedRequest.arrival_time} to {selectedRequest.departure_date} {selectedRequest.departure_time}
-                  </p>
-                  <p className="text-xs text-slate-600 dark:text-slate-300">
-                    Restricted Area: {selectedRequest.restricted_area_required ? 'Yes' : 'No'} · Safety Induction: {selectedRequest.safety_induction_required ? 'Yes' : 'No'} · PPE: {selectedRequest.ppe_required ? 'Yes' : 'No'}
+                    Date In: {activeDetail.arrival_date} · Date Out: {activeDetail.departure_date}
                   </p>
                 </div>
               </div>
 
               <div className="border border-slate-200 dark:border-slate-800 rounded-lg p-4 space-y-2">
                 <h3 className="text-xs font-semibold text-slate-500 dark:text-slate-400">
-                  Visit Purpose, Vehicle &amp; Logistics
+                  Meeting Subject, Vehicle &amp; Access Requirements
                 </h3>
-                <p className="font-medium text-slate-900 dark:text-white">{selectedRequest.meeting_subject}</p>
-                <p className="text-xs text-slate-600 dark:text-slate-300">{selectedRequest.purpose_of_visit}</p>
-                <div className="pt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-500 dark:text-slate-400">
-                  <span>Vehicle: {selectedRequest.vehicle_number || 'None'} {selectedRequest.vehicle_type && `(${selectedRequest.vehicle_type})`}</span>
+                <p className="font-medium text-slate-900 dark:text-white">{activeDetail.meeting_subject}</p>
+                <div className="pt-1 flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-600 dark:text-slate-300">
+                  <span>Vehicle No: {activeDetail.vehicle_number || 'None'}</span>
                   <span>·</span>
-                  <span>Meal: {selectedRequest.meal_required ? 'Yes' : 'No'}</span>
+                  <span>Restricted Area: {activeDetail.restricted_area_required ? 'Yes' : 'No'}</span>
                   <span>·</span>
-                  <span>Tea/Coffee: {selectedRequest.tea_coffee_required ? 'Yes' : 'No'}</span>
+                  <span>Safety Induction: {activeDetail.safety_induction_required ? 'Yes' : 'No'}</span>
                   <span>·</span>
-                  <span>Guest House: {selectedRequest.guest_house_required ? 'Yes' : 'No'}</span>
+                  <span>PPE Gear: {activeDetail.ppe_required ? 'Yes' : 'No'}</span>
                 </div>
-                {selectedRequest.special_instructions && (
-                  <p className="text-xs text-amber-700 dark:text-amber-300 pt-1">
-                    Instructions: {selectedRequest.special_instructions}
-                  </p>
-                )}
-                {selectedRequest.security_remarks && (
-                  <p className="text-xs text-slate-700 dark:text-slate-300">
-                    Security Remarks: {selectedRequest.security_remarks}
+                <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-500 dark:text-slate-400">
+                  <span>Meal: {activeDetail.meal_required ? 'Yes' : 'No'}</span>
+                  <span>·</span>
+                  <span>Tea/Coffee: {activeDetail.tea_coffee_required ? 'Yes' : 'No'}</span>
+                  <span>·</span>
+                  <span>Guest House: {activeDetail.guest_house_required ? 'Yes' : 'No'}</span>
+                  <span>·</span>
+                  <span>Plant Transport: {activeDetail.transportation_required ? 'Yes' : 'No'}</span>
+                </div>
+                {activeDetail.security_remarks && (
+                  <p className="text-xs text-slate-700 dark:text-slate-300 pt-1">
+                    Remarks: {activeDetail.security_remarks}
                   </p>
                 )}
               </div>
 
-              {/* Uploaded Photos, CNIC Scans & Supporting Attachments */}
-              {((fullRequest?.visitor_photo_data && fullRequest.visitor_photo_data.startsWith('data:image/')) ||
-                (fullRequest?.cnic_scan_data && fullRequest.cnic_scan_data.startsWith('data:image/')) ||
-                detailAttachments.length > 0) && (
-                <div className="border border-slate-200 dark:border-slate-800 rounded-lg p-4 space-y-3">
-                  <h3 className="text-xs font-semibold text-slate-500 dark:text-slate-400">
-                    Visitor Photo, CNIC Scan &amp; Supporting Documents
-                  </h3>
-                  <div className="flex flex-wrap gap-4">
-                    {fullRequest?.visitor_photo_data && fullRequest.visitor_photo_data.startsWith('data:image/') && (
-                      <div className="space-y-1">
-                        <p className="text-[11px] text-slate-500">Visitor Photo</p>
-                        <img
-                          src={fullRequest.visitor_photo_data}
-                          alt="Visitor"
-                          className="w-24 h-24 object-cover rounded-lg border border-slate-200 dark:border-slate-700"
-                        />
-                      </div>
-                    )}
-                    {fullRequest?.cnic_scan_data && fullRequest.cnic_scan_data.startsWith('data:image/') && (
-                      <div className="space-y-1">
-                        <p className="text-[11px] text-slate-500">CNIC Scan</p>
-                        <img
-                          src={fullRequest.cnic_scan_data}
-                          alt="CNIC Scan"
-                          className="w-36 h-24 object-cover rounded-lg border border-slate-200 dark:border-slate-700"
-                        />
-                      </div>
-                    )}
+              {/* Approval Trail */}
+              <div className="border border-slate-200 dark:border-slate-800 rounded-lg p-4 space-y-2 text-xs">
+                <h3 className="font-semibold text-slate-500 dark:text-slate-400">
+                  Sequential Approval Trail
+                </h3>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div className="rounded-lg bg-slate-50 dark:bg-slate-950/60 p-2.5 border border-slate-200 dark:border-slate-800">
+                    <p className="font-semibold text-slate-700 dark:text-slate-300">1. Submitted</p>
+                    <p className="text-slate-500 mt-0.5">{activeDetail.requestor_name}</p>
                   </div>
-                  {detailAttachments.length > 0 && (
-                    <div className="flex flex-wrap gap-2 pt-1">
-                      {detailAttachments.map((att, i) => (
-                        <span
-                          key={att.id ?? i}
-                          className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 dark:border-slate-700 px-2.5 py-1 text-xs font-mono text-slate-700 dark:text-slate-300"
-                        >
-                          {att.file_name} ({Math.max(1, Math.round(att.file_size / 1024))} KB)
-                        </span>
-                      ))}
-                    </div>
-                  )}
+                  <div className="rounded-lg bg-slate-50 dark:bg-slate-950/60 p-2.5 border border-slate-200 dark:border-slate-800">
+                    <p className="font-semibold text-slate-700 dark:text-slate-300">2. Site Manager Approval</p>
+                    <p className="text-slate-500 mt-0.5">
+                      {activeDetail.site_manager_approved_by_name
+                        ? `Approved by ${activeDetail.site_manager_approved_by_name}`
+                        : 'Pending'}
+                    </p>
+                  </div>
+                  <div className="rounded-lg bg-slate-50 dark:bg-slate-950/60 p-2.5 border border-slate-200 dark:border-slate-800">
+                    <p className="font-semibold text-slate-700 dark:text-slate-300">3. Security Officer Approval</p>
+                    <p className="text-slate-500 mt-0.5">
+                      {activeDetail.security_officer_approved_by_name
+                        ? `Approved by ${activeDetail.security_officer_approved_by_name}`
+                        : activeDetail.status === 'Rejected' && activeDetail.rejected_by_name
+                          ? `Rejected by ${activeDetail.rejected_by_name}`
+                          : 'Pending'}
+                    </p>
+                  </div>
+                </div>
+              </div>
+
+              {detailAttachments.length > 0 && (
+                <div className="border border-slate-200 dark:border-slate-800 rounded-lg p-4 space-y-2">
+                  <h3 className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+                    Attachments
+                  </h3>
+                  <div className="flex flex-wrap gap-2">
+                    {detailAttachments.map((att, i) => (
+                      <span
+                        key={att.id ?? i}
+                        className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 dark:border-slate-700 px-2.5 py-1 text-xs font-mono text-slate-700 dark:text-slate-300"
+                      >
+                        {att.file_name} ({Math.max(1, Math.round(att.file_size / 1024))} KB)
+                      </span>
+                    ))}
+                  </div>
                 </div>
               )}
 
@@ -586,12 +590,79 @@ export const RequestsListView: React.FC<RequestsListViewProps> = ({
                 </div>
               )}
 
-              {/* Security Review Controls */}
-              {canApprove && (
+              {/* Admin Read-Only Banner */}
+              {isAdmin && (
+                <div className="rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950/60 px-4 py-3 text-xs text-slate-600 dark:text-slate-300">
+                  Admin View-Only: Administrators can view all requests but cannot approve, reject, or change approval status.
+                </div>
+              )}
+
+              {/* Site Manager Workflow Actions */}
+              {isSiteManager && (
                 <div className="border border-slate-200 dark:border-slate-800 rounded-lg p-4 space-y-3 bg-slate-50 dark:bg-slate-950/60">
                   <h3 className="text-xs font-semibold text-slate-700 dark:text-slate-200">
-                    Security Officer Workflow Actions
+                    Site Manager Approval Controls
                   </h3>
+                  {!approvalAuthorityEnabled && (
+                    <div className="rounded-md border border-red-300 bg-red-50 dark:bg-red-950/40 dark:border-red-800 px-3 py-2 text-xs text-red-700 dark:text-red-300 flex items-center gap-2">
+                      <AlertTriangle className="w-4 h-4 shrink-0" />
+                      Your approval authority has been disabled by the Administrator.
+                    </div>
+                  )}
+                  <input
+                    type="text"
+                    value={remarksInput}
+                    onChange={(e) => setRemarksInput(e.target.value)}
+                    placeholder="Add review or rejection remarks (optional)..."
+                    className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs"
+                  />
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      disabled={
+                        !approvalAuthorityEnabled ||
+                        !['Submitted', 'Under Review'].includes(activeDetail.status)
+                      }
+                      onClick={() => handleStatusTransition(activeDetail.id, 'Site Manager Approved')}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-700 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-indigo-600 disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
+                    >
+                      <UserCheck className="w-3.5 h-3.5" />
+                      Site Manager Approve
+                    </button>
+                    <button
+                      type="button"
+                      disabled={
+                        !approvalAuthorityEnabled ||
+                        ['Rejected', 'Checked Out', 'Closed'].includes(activeDetail.status)
+                      }
+                      onClick={() => handleStatusTransition(activeDetail.id, 'Rejected')}
+                      className="inline-flex items-center gap-1 rounded-lg bg-red-700 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-red-600 disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
+                    >
+                      <XCircle className="w-3.5 h-3.5" />
+                      Reject Access
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* Security Officer Workflow Actions */}
+              {isSecurityOfficer && (
+                <div className="border border-slate-200 dark:border-slate-800 rounded-lg p-4 space-y-3 bg-slate-50 dark:bg-slate-950/60">
+                  <h3 className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                    Security Officer Approval Controls
+                  </h3>
+                  {!approvalAuthorityEnabled && (
+                    <div className="rounded-md border border-red-300 bg-red-50 dark:bg-red-950/40 dark:border-red-800 px-3 py-2 text-xs text-red-700 dark:text-red-300 flex items-center gap-2">
+                      <AlertTriangle className="w-4 h-4 shrink-0" />
+                      Your approval authority has been disabled by the Administrator.
+                    </div>
+                  )}
+                  {approvalAuthorityEnabled && activeDetail.status !== 'Site Manager Approved' && ['Submitted', 'Under Review'].includes(activeDetail.status) && (
+                    <div className="rounded-md border border-amber-300 bg-amber-50 dark:bg-amber-950/40 dark:border-amber-700 px-3 py-2 text-xs text-amber-900 dark:text-amber-200 flex items-center gap-2">
+                      <AlertTriangle className="w-4 h-4 shrink-0" />
+                      Site Manager approval is required first — Security Officer Approve is disabled until a Site Manager approves.
+                    </div>
+                  )}
                   <input
                     type="text"
                     value={remarksInput}
@@ -602,40 +673,34 @@ export const RequestsListView: React.FC<RequestsListViewProps> = ({
                   <div className="flex flex-wrap gap-2">
                     <button
                       type="button"
-                      onClick={() => handleStatusTransition(selectedRequest.id, 'Under Review')}
-                      className="rounded-lg border border-amber-300 bg-amber-50 dark:bg-amber-950/40 dark:border-amber-700 px-3 py-1.5 text-xs font-semibold text-amber-800 dark:text-amber-300 cursor-pointer"
-                    >
-                      Mark Under Review
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleStatusTransition(selectedRequest.id, 'Approved')}
-                      className="inline-flex items-center gap-1 rounded-lg bg-emerald-700 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-600 cursor-pointer"
+                      disabled={
+                        !approvalAuthorityEnabled ||
+                        activeDetail.status !== 'Site Manager Approved'
+                      }
+                      onClick={() => handleStatusTransition(activeDetail.id, 'Security Officer Approved')}
+                      className="inline-flex items-center gap-1 rounded-lg bg-emerald-700 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-600 disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
                     >
                       <CheckSquare className="w-3.5 h-3.5" />
-                      Approve &amp; Generate Pass
+                      Security Officer Approve
                     </button>
                     <button
                       type="button"
-                      onClick={() => handleStatusTransition(selectedRequest.id, 'Rejected')}
-                      className="inline-flex items-center gap-1 rounded-lg bg-red-700 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-red-600 cursor-pointer"
+                      disabled={
+                        !approvalAuthorityEnabled ||
+                        ['Rejected', 'Checked Out', 'Closed'].includes(activeDetail.status)
+                      }
+                      onClick={() => handleStatusTransition(activeDetail.id, 'Rejected')}
+                      className="inline-flex items-center gap-1 rounded-lg bg-red-700 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-red-600 disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
                     >
                       <XCircle className="w-3.5 h-3.5" />
                       Reject Access
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => handleStatusTransition(selectedRequest.id, 'Visitor Arrived')}
-                      className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs font-semibold cursor-pointer"
-                    >
-                      Mark Visitor Arrived
-                    </button>
-                    {onOpenGatePass && ['Approved', 'Visitor Arrived', 'Checked In', 'In Meeting'].includes(selectedRequest.status) && (
+                    {onOpenGatePass && canGatePass && (
                       <button
                         type="button"
                         onClick={() => {
                           onSelectRequest(null);
-                          onOpenGatePass(selectedRequest);
+                          onOpenGatePass(activeDetail);
                         }}
                         className="inline-flex items-center gap-1 rounded-lg bg-slate-900 dark:bg-amber-600 px-3.5 py-1.5 text-xs font-semibold text-white cursor-pointer"
                       >
@@ -644,18 +709,6 @@ export const RequestsListView: React.FC<RequestsListViewProps> = ({
                       </button>
                     )}
                   </div>
-                </div>
-              )}
-
-              {selectedRequest.status === 'Draft' && (
-                <div className="flex justify-end">
-                  <button
-                    type="button"
-                    onClick={() => handleStatusTransition(selectedRequest.id, 'Submitted')}
-                    className="rounded-lg bg-slate-900 dark:bg-amber-600 px-4 py-2 text-xs font-semibold text-white cursor-pointer"
-                  >
-                    Submit Draft for Security Review
-                  </button>
                 </div>
               )}
             </div>

@@ -12,13 +12,15 @@ export interface AuthenticatedUser {
   employee_id: string;
   username: string;
   full_name: string;
+  cnic: string;
   email: string;
   department: string;
   phone: string;
   role_id: number;
   role_code: string;
   role_name: string;
-  access_level: 'Admin' | 'Security Officer' | 'User';
+  access_level: 'Admin' | 'Site Manager' | 'Security Officer' | 'User';
+  can_approve: number;
   permissions: string[];
 }
 
@@ -114,8 +116,8 @@ function hashToken(rawToken: string): string {
 
 export function loadUserWithPermissions(userId: number): AuthenticatedUser | null {
   const userRow = db.prepare(`
-    SELECT u.id, u.employee_id, u.username, u.full_name, u.email, u.department, u.phone,
-           u.role_id, u.is_active, r.code as role_code, r.name as role_name, r.access_level
+    SELECT u.id, u.employee_id, u.username, u.full_name, u.cnic, u.email, u.department, u.phone,
+           u.role_id, u.can_approve, u.is_active, r.code as role_code, r.name as role_name, r.access_level
     FROM users u
     JOIN roles r ON r.id = u.role_id
     WHERE u.id = ?
@@ -135,6 +137,7 @@ export function loadUserWithPermissions(userId: number): AuthenticatedUser | nul
     employee_id: userRow.employee_id,
     username: userRow.username,
     full_name: userRow.full_name,
+    cnic: userRow.cnic || '',
     email: userRow.email,
     department: userRow.department,
     phone: userRow.phone,
@@ -142,6 +145,7 @@ export function loadUserWithPermissions(userId: number): AuthenticatedUser | nul
     role_code: userRow.role_code,
     role_name: userRow.role_name,
     access_level: userRow.access_level,
+    can_approve: userRow.can_approve ?? 1,
     permissions: permRows.map((p) => p.code),
   };
 }
@@ -280,30 +284,38 @@ function issueSessionForUser(userId: number, req: Request): {
   };
 }
 
-const ALLOWED_SIGNUP_ROLES = new Set(['DEPT_REQUESTOR', 'HOST_EMPLOYEE']);
+export function getBootstrapStatus(): { needsAdminSetup: boolean } {
+  const row = db
+    .prepare(
+      "SELECT COUNT(*) as c FROM users u JOIN roles r ON r.id = u.role_id WHERE r.code = 'SECURITY_ADMIN'"
+    )
+    .get() as { c: number };
+  return { needsAdminSetup: row.c === 0 };
+}
 
-export function registerUserAccount(
+export function bootstrapInitialAdmin(
   input: {
-    employee_id: string;
-    username: string;
     full_name: string;
+    username: string;
     email: string;
-    department: string;
     phone?: string;
-    role_code?: string;
     password: string;
   },
   req: Request
-): { ok: boolean; error?: string; username?: string; role_code?: string; role_name?: string } {
-  const employeeId = input.employee_id.trim().toUpperCase();
-  const username = input.username.trim().normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
-  const fullName = input.full_name.trim();
-  const email = input.email.trim().toLowerCase();
-  const department = input.department.trim();
+): { ok: boolean; error?: string; user?: AuthenticatedUser; signedCookie?: string } {
+  const { needsAdminSetup } = getBootstrapStatus();
+  if (!needsAdminSetup) {
+    return { ok: false, error: 'Administrator account already exists. Please sign in.' };
+  }
+
+  const fullName = String(input.full_name || '').trim();
+  const username = String(input.username || '')
+    .trim()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase();
+  const email = String(input.email || '').trim().toLowerCase();
   const phone = String(input.phone || '').trim();
-  const roleCode = ALLOWED_SIGNUP_ROLES.has(String(input.role_code || ''))
-    ? String(input.role_code)
-    : 'DEPT_REQUESTOR';
   const password = String(input.password || '');
 
   if (fullName.length < 2) {
@@ -318,63 +330,109 @@ export function registerUserAccount(
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
     return { ok: false, error: 'Please provide a valid email address.' };
   }
-  if (employeeId.length < 3) {
-    return { ok: false, error: 'Employee ID is required (e.g., HPSL-0512).' };
-  }
-  if (department.length < 2) {
-    return { ok: false, error: 'Department is required.' };
-  }
   if (password.length < 6) {
     return { ok: false, error: 'Password must be at least 6 characters long.' };
   }
 
-  const dupUser = db
-    .prepare(
-      'SELECT username, email, employee_id FROM users WHERE lower(username) = ? OR lower(email) = ? OR upper(employee_id) = ?'
-    )
-    .get(username, email, employeeId) as
-    | { username: string; email: string; employee_id: string }
-    | undefined;
-
-  if (dupUser) {
-    if (dupUser.username.toLowerCase() === username) {
-      return { ok: false, error: 'That username is already registered.' };
-    }
-    if (dupUser.email.toLowerCase() === email) {
-      return { ok: false, error: 'That email address is already registered.' };
-    }
-    return { ok: false, error: 'That Employee ID is already registered.' };
-  }
-
-  const roleRow = db.prepare('SELECT id, name FROM roles WHERE code = ?').get(roleCode) as
-    | { id: number; name: string }
-    | undefined;
-  if (!roleRow) {
-    return { ok: false, error: 'Selected role is unavailable.' };
+  const adminRole = db
+    .prepare("SELECT id FROM roles WHERE code = 'SECURITY_ADMIN'")
+    .get() as { id: number } | undefined;
+  if (!adminRole) {
+    return { ok: false, error: 'Admin role is not initialized.' };
   }
 
   const { hash, salt } = hashPassword(password);
-
   const insertRes = db
     .prepare(`
-      INSERT INTO users (employee_id, username, full_name, email, department, phone, role_id, password_hash, password_salt)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO users (employee_id, username, full_name, cnic, email, department, phone, role_id, can_approve, password_hash, password_salt)
+      VALUES ('HPSL-0001', ?, ?, '', ?, 'Plant Security HQ', ?, ?, 0, ?, ?)
     `)
-    .run(employeeId, username, fullName, email, department, phone, roleRow.id, hash, salt);
+    .run(username, fullName, email, phone, adminRole.id, hash, salt);
 
   const userId = Number(insertRes.lastInsertRowid);
-  const createdUser = loadUserWithPermissions(userId);
-
+  const { authedUser, signedCookie, sessionId } = issueSessionForUser(userId, req);
   logAudit({
-    user: createdUser,
-    action: 'USER_SIGNUP',
+    user: authedUser,
+    action: 'BOOTSTRAP_ADMIN',
     entityType: 'USER',
     entityId: String(userId),
-    details: `Self-registered account ${username} (${employeeId}) as ${roleCode}`,
+    details: `Initial Plant Security Administrator claimed (${username})`,
     req,
   });
 
-  return { ok: true, username, role_code: roleCode, role_name: roleRow.name };
+  return { ok: true, user: authedUser, signedCookie };
+}
+
+export function changeOwnCredentials(
+  userId: number,
+  input: { current_password: string; new_username?: string; new_password?: string },
+  req: Request
+): { ok: boolean; error?: string; user?: AuthenticatedUser } {
+  const row = db
+    .prepare('SELECT id, username, password_hash, password_salt FROM users WHERE id = ?')
+    .get(userId) as
+    | { id: number; username: string; password_hash: string; password_salt: string }
+    | undefined;
+
+  if (!row) {
+    return { ok: false, error: 'Account not found.' };
+  }
+
+  if (!input.current_password || !verifyPassword(input.current_password, row.password_hash, row.password_salt)) {
+    return { ok: false, error: 'Current password is incorrect.' };
+  }
+
+  const cleanNewUsername = input.new_username
+    ? input.new_username.trim().normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
+    : '';
+  const newPassword = input.new_password ? String(input.new_password) : '';
+
+  if (!cleanNewUsername && !newPassword) {
+    return { ok: false, error: 'Provide a new username or a new password to update.' };
+  }
+
+  if (cleanNewUsername) {
+    if (row.username.toLowerCase() === 'admin' && cleanNewUsername !== 'admin') {
+      return { ok: false, error: 'The primary admin username cannot be changed.' };
+    }
+    if (!/^[a-z0-9_.-]{3,30}$/.test(cleanNewUsername)) {
+      return {
+        ok: false,
+        error: 'New username must be 3-30 characters using letters, numbers, dots, underscores, or hyphens.',
+      };
+    }
+    const taken = db
+      .prepare('SELECT id FROM users WHERE lower(username) = ? AND id != ?')
+      .get(cleanNewUsername, userId) as { id: number } | undefined;
+    if (taken) {
+      return { ok: false, error: 'That username is already in use by another account.' };
+    }
+    db.prepare("UPDATE users SET username = ?, updated_at = datetime('now') WHERE id = ?").run(cleanNewUsername, userId);
+  }
+
+  if (newPassword) {
+    if (newPassword.length < 6) {
+      return { ok: false, error: 'New password must be at least 6 characters long.' };
+    }
+    const { hash, salt } = hashPassword(newPassword);
+    db.prepare("UPDATE users SET password_hash = ?, password_salt = ?, updated_at = datetime('now') WHERE id = ?").run(
+      hash,
+      salt,
+      userId
+    );
+  }
+
+  const updatedUser = loadUserWithPermissions(userId)!;
+  logAudit({
+    user: updatedUser,
+    action: 'CHANGE_OWN_CREDENTIALS',
+    entityType: 'USER',
+    entityId: String(userId),
+    details: `User updated ${cleanNewUsername ? 'username ' : ''}${newPassword ? 'password' : ''}`.trim(),
+    req,
+  });
+
+  return { ok: true, user: updatedUser };
 }
 
 function isHttpsRequest(req?: Request): boolean {

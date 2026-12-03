@@ -1,8 +1,9 @@
-export type AccessLevel = 'Admin' | 'Security Officer' | 'User';
+export type AccessLevel = 'Admin' | 'Site Manager' | 'Security Officer' | 'User';
 
 export type RoleCode =
   | 'SECURITY_ADMIN'
   | 'SECURITY_OFFICER'
+  | 'SITE_MANAGER'
   | 'DEPT_REQUESTOR'
   | 'HOST_EMPLOYEE'
   | 'MGMT_READONLY';
@@ -11,6 +12,8 @@ export type WorkflowStatus =
   | 'Draft'
   | 'Submitted'
   | 'Under Review'
+  | 'Site Manager Approved'
+  | 'Security Officer Approved'
   | 'Approved'
   | 'Rejected'
   | 'Visitor Arrived'
@@ -35,6 +38,7 @@ export interface User {
   employee_id: string;
   username: string;
   full_name: string;
+  cnic?: string;
   email: string;
   department: string;
   phone: string;
@@ -42,6 +46,7 @@ export interface User {
   role_code: RoleCode;
   role_name: string;
   access_level: AccessLevel;
+  can_approve?: number;
   permissions: string[];
   is_active?: number;
   failed_login_attempts?: number;
@@ -83,6 +88,10 @@ export interface VisitorRequest {
   visitor_name: string;
   visitor_host_user_id: number | null;
   visitor_host_name: string;
+  host_email?: string;
+  host_phone?: string;
+  host_department?: string;
+  host_employee_id?: string;
   visitor_company_name: string;
   visitor_designation: string;
   visitor_contact_number: string;
@@ -124,6 +133,16 @@ export interface VisitorRequest {
   security_remarks: string;
   host_remarks: string;
   status: WorkflowStatus;
+  site_manager_approved_by?: number | null;
+  site_manager_approved_by_name?: string;
+  site_manager_approved_at?: string | null;
+  security_officer_approved_by?: number | null;
+  security_officer_approved_by_name?: string;
+  security_officer_approved_at?: string | null;
+  rejected_by?: number | null;
+  rejected_by_name?: string;
+  rejected_by_role?: string;
+  rejected_at?: string | null;
   pass_code?: string | null;
   created_at: string;
   updated_at: string;
@@ -162,12 +181,18 @@ export interface NotificationItem {
 
 export interface AnalyticsData {
   securityMetrics: {
+    totalRequests: number;
     todaysVisitors: number;
     insidePlant: number;
+    pendingSiteManager: number;
+    siteManagerApproved: number;
+    secOfficerApproved: number;
     approvedRequests: number;
     pendingRequests: number;
     rejectedRequests: number;
     expiredApprovals: number;
+    hostRequestedPeople: number;
+    hostAssignedRequests: number;
   };
   managementMetrics: {
     monthlyTrends: { month: string; total_requests: number; total_visitors: number }[];

@@ -1,13 +1,14 @@
 import React, { useState } from 'react';
-import { CheckCircle2, LogOut, UserCheck } from 'lucide-react';
+import { CheckCircle2, ClipboardList, LogOut, UserCheck, Users } from 'lucide-react';
 import { enqueueOfflineAction } from '../lib/offlineStore';
 import { apiFetch } from '../lib/apiClient';
-import type { User, VisitorRequest } from '../types';
+import type { AnalyticsData, User, VisitorRequest } from '../types';
 import { StatusIndicator } from './StatusIndicator';
 
 interface HostPortalViewProps {
   user: User;
   requests: VisitorRequest[];
+  analytics: AnalyticsData | null;
   isOnline: boolean;
   onRefresh: () => void;
 }
@@ -15,19 +16,23 @@ interface HostPortalViewProps {
 export const HostPortalView: React.FC<HostPortalViewProps> = ({
   user,
   requests,
+  analytics,
   isOnline,
   onRefresh,
 }) => {
   const [remarksByReq, setRemarksByReq] = useState<Record<number, string>>({});
   const [feedback, setFeedback] = useState<string | null>(null);
 
-  const myVisitors = requests.filter((r) => {
-    if (user.role_code === 'SECURITY_ADMIN') return r.status !== 'Draft';
-    return (
-      r.visitor_host_user_id === user.id ||
-      r.visitor_host_name.toLowerCase() === user.full_name.toLowerCase()
-    );
-  });
+  const myVisitors = requests.filter(
+    (r) =>
+      r.status !== 'Draft' &&
+      (r.visitor_host_user_id === user.id ||
+        r.visitor_host_name.toLowerCase() === user.full_name.toLowerCase())
+  );
+
+  const totalPeople =
+    analytics?.securityMetrics.hostRequestedPeople ??
+    myVisitors.reduce((acc, r) => acc + Math.max(1, Number(r.number_of_visitors || 1)), 0);
 
   const handleConfirm = async (reqId: number, confirmType: 'arrival' | 'departure') => {
     const hostRemarks = remarksByReq[reqId] || '';
@@ -55,11 +60,42 @@ export const HostPortalView: React.FC<HostPortalViewProps> = ({
     <div className="space-y-6">
       <div>
         <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
-          Host Employee Visitor Confirmation Portal
+          Host Employee Portal
         </h1>
         <p className="text-sm text-slate-600 dark:text-slate-400 mt-0.5">
-          Confirm incoming visitor arrival and meeting departure for visitors assigned to {user.full_name}
+          View visitors requested under {user.full_name} and confirm meeting arrival / departure
         </p>
+      </div>
+
+      {/* Host KPIs */}
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
+          <div className="flex items-center justify-between text-xs font-medium text-slate-500 dark:text-slate-400">
+            <span>People Requested Under Your Name</span>
+            <Users className="w-4 h-4 text-amber-600" />
+          </div>
+          <p className="mt-2 font-mono text-2xl font-bold text-amber-700 dark:text-amber-400 tabular-nums">
+            {totalPeople}
+          </p>
+        </div>
+        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
+          <div className="flex items-center justify-between text-xs font-medium text-slate-500 dark:text-slate-400">
+            <span>Assigned Visitor Requests</span>
+            <ClipboardList className="w-4 h-4 text-slate-400" />
+          </div>
+          <p className="mt-2 font-mono text-2xl font-bold text-slate-900 dark:text-white tabular-nums">
+            {myVisitors.length}
+          </p>
+        </div>
+        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
+          <div className="flex items-center justify-between text-xs font-medium text-slate-500 dark:text-slate-400">
+            <span>Security Officer Approved</span>
+            <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+          </div>
+          <p className="mt-2 font-mono text-2xl font-bold text-emerald-700 dark:text-emerald-400 tabular-nums">
+            {myVisitors.filter((r) => ['Security Officer Approved', 'Approved', 'Checked In', 'In Meeting'].includes(r.status)).length}
+          </p>
+        </div>
       </div>
 
       {feedback && (
@@ -70,7 +106,7 @@ export const HostPortalView: React.FC<HostPortalViewProps> = ({
 
       {myVisitors.length === 0 ? (
         <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-12 text-center text-sm text-slate-500">
-          No incoming or active visitors assigned to your host account.
+          No visitor requests are currently assigned under your name.
         </div>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -84,19 +120,23 @@ export const HostPortalView: React.FC<HostPortalViewProps> = ({
                   <span className="font-mono text-xs font-semibold text-slate-500 dark:text-slate-400">
                     {r.request_number}
                   </span>
-                  <StatusIndicator status={r.status} />
+                  <StatusIndicator
+                    status={r.status}
+                    rejectedByName={r.rejected_by_name}
+                    rejectedByRole={r.rejected_by_role}
+                  />
                 </div>
                 <h2 className="text-base font-bold text-slate-900 dark:text-white">
                   {r.visitor_name}
                 </h2>
                 <p className="text-xs text-slate-600 dark:text-slate-400">
-                  {r.visitor_company_name} · {r.visitor_type} · {r.visiting_area}
+                  {r.visitor_company_name} · {r.visitor_type} · CNIC {r.cnic_number}
                 </p>
                 <p className="text-xs text-slate-700 dark:text-slate-300">
-                  Subject: {r.meeting_subject}
+                  Subject: {r.meeting_subject} · Area: {r.visiting_area} ({r.building})
                 </p>
                 <p className="font-mono text-xs text-slate-500 dark:text-slate-400">
-                  Schedule: {r.arrival_date} · {r.arrival_time} - {r.departure_time}
+                  Dates: {r.arrival_date} to {r.departure_date}
                 </p>
               </div>
 

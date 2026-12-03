@@ -4,7 +4,7 @@ import {
   Bell,
   BookOpen,
   ClipboardList,
-  FileSpreadsheet,
+  KeyRound,
   LogOut,
   Menu,
   Moon,
@@ -26,7 +26,6 @@ export type NavTab =
   | 'requests'
   | 'gate'
   | 'host'
-  | 'reports'
   | 'admin'
   | 'docs';
 
@@ -37,6 +36,7 @@ interface AppShellProps {
   globalSearch: string;
   onGlobalSearchChange: (val: string) => void;
   onOpenNewRequest: () => void;
+  onOpenAccountSettings: () => void;
   onLogout: () => void;
   theme: 'light' | 'dark';
   onToggleTheme: () => void;
@@ -56,6 +56,7 @@ export const AppShell: React.FC<AppShellProps> = ({
   globalSearch,
   onGlobalSearchChange,
   onOpenNewRequest,
+  onOpenAccountSettings,
   onLogout,
   theme,
   onToggleTheme,
@@ -74,8 +75,7 @@ export const AppShell: React.FC<AppShellProps> = ({
 
   const canCreate = user.permissions.includes('requests:create');
   const canGate = user.permissions.includes('gate:checkin');
-  const canHost = user.permissions.includes('host:confirm') || user.role_code === 'SECURITY_ADMIN';
-  const canReports = user.permissions.includes('reports:view');
+  const canHost = user.permissions.includes('host:confirm');
   const canAdmin =
     user.permissions.includes('admin:users') ||
     user.permissions.includes('admin:audit') ||
@@ -87,7 +87,6 @@ export const AppShell: React.FC<AppShellProps> = ({
     { id: 'requests', label: 'Visitor Requests', Icon: ClipboardList, visible: true },
     { id: 'gate', label: 'Gate Check-In & Pass', Icon: ShieldCheck, visible: canGate },
     { id: 'host', label: 'Host Arrival Portal', Icon: UserCheck, visible: canHost },
-    { id: 'reports', label: 'Reports & Exports', Icon: FileSpreadsheet, visible: canReports },
     { id: 'admin', label: 'Security Admin Console', Icon: Shield, visible: canAdmin },
     { id: 'docs', label: 'Architecture & Docs', Icon: BookOpen, visible: true },
   ];
@@ -167,10 +166,18 @@ export const AppShell: React.FC<AppShellProps> = ({
             <p className="text-slate-500 dark:text-slate-400 truncate mt-0.5">
               {user.role_name} · {user.access_level}
             </p>
-            <p className="font-mono text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-              {user.employee_id} · {user.department}
+            <p className="font-mono text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">
+              @{user.username} · {user.department}
             </p>
           </div>
+          <button
+            type="button"
+            onClick={onOpenAccountSettings}
+            className="w-full flex items-center justify-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 px-2.5 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+          >
+            <KeyRound className="w-3.5 h-3.5" />
+            Change ID / Password
+          </button>
           <div className="flex items-center gap-2">
             <button
               type="button"
@@ -317,7 +324,7 @@ export const AppShell: React.FC<AppShellProps> = ({
               <WifiOff className="w-4 h-4 shrink-0" />
               <span>
                 {!isOnline
-                  ? 'Offline Mode Active — Viewing locally cached plant records. New drafts and requests are saved locally and queued for sync.'
+                  ? 'Offline Mode Active — Viewing locally cached plant records. New requests are saved locally and queued for sync.'
                   : `${pendingSyncCount} offline record(s) queued and ready for synchronization with the local server.`}
               </span>
             </div>

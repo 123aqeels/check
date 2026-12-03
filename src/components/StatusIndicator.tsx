@@ -13,7 +13,17 @@ import {
 } from 'lucide-react';
 import type { PriorityLevel, WorkflowStatus } from '../types';
 
-export const StatusIndicator: React.FC<{ status: WorkflowStatus }> = ({ status }) => {
+interface StatusIndicatorProps {
+  status: WorkflowStatus;
+  rejectedByName?: string;
+  rejectedByRole?: string;
+}
+
+export const StatusIndicator: React.FC<StatusIndicatorProps> = ({
+  status,
+  rejectedByName,
+  rejectedByRole,
+}) => {
   const styles: Record<WorkflowStatus, { cls: string; Icon: React.FC<{ className?: string }> }> = {
     Draft: {
       cls: 'bg-slate-100 text-slate-700 border-slate-300 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700',
@@ -26,6 +36,14 @@ export const StatusIndicator: React.FC<{ status: WorkflowStatus }> = ({ status }
     'Under Review': {
       cls: 'bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-950/60 dark:text-amber-300 dark:border-amber-800',
       Icon: ShieldAlert,
+    },
+    'Site Manager Approved': {
+      cls: 'bg-indigo-50 text-indigo-800 border-indigo-200 dark:bg-indigo-950/60 dark:text-indigo-300 dark:border-indigo-800',
+      Icon: UserCheck,
+    },
+    'Security Officer Approved': {
+      cls: 'bg-emerald-50 text-emerald-800 border-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-800',
+      Icon: ShieldCheck,
     },
     Approved: {
       cls: 'bg-emerald-50 text-emerald-800 border-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-800',
@@ -59,12 +77,17 @@ export const StatusIndicator: React.FC<{ status: WorkflowStatus }> = ({ status }
 
   const { cls, Icon } = styles[status] || styles.Submitted;
 
+  const displayText =
+    status === 'Rejected' && rejectedByName
+      ? `Rejected by ${rejectedByName}${rejectedByRole ? ` (${rejectedByRole})` : ''}`
+      : status;
+
   return (
     <span
       className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-xs font-medium whitespace-nowrap ${cls}`}
     >
       <Icon className="w-3.5 h-3.5 shrink-0" />
-      {status}
+      {displayText}
     </span>
   );
 };

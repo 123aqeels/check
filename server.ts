@@ -8,7 +8,7 @@ const PORT = Number(process.env.PORT || 3000);
 const IS_PROD = process.env.NODE_ENV === 'production';
 
 async function startServer() {
-  const app = getApiApp();
+  const app = await getApiApp();
   await ensureDailyAutoBackup();
 
   // Check daily backup every 6 hours while running on local plant server

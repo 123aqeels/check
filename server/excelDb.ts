@@ -1,8 +1,20 @@
-import type Database from 'better-sqlite3';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import * as XLSXModule from 'xlsx';
+
+export interface SqliteStatementLike {
+  run(...args: unknown[]): { changes: number; lastInsertRowid: number | bigint };
+  get(...args: unknown[]): unknown;
+  all(...args: unknown[]): unknown[];
+}
+
+export interface SqliteDatabaseLike {
+  prepare(sql: string): SqliteStatementLike;
+  exec(sql: string): unknown;
+  pragma(pragma: string): unknown;
+  transaction<T>(fn: () => T): () => T;
+}
 
 const XLSX = (XLSXModule as unknown as { default?: typeof XLSXModule }).default || XLSXModule;
 
@@ -40,7 +52,7 @@ interface ColumnInfo {
   pk: number;
 }
 
-function getTableColumns(sqliteDb: Database.Database, tableName: string): ColumnInfo[] {
+function getTableColumns(sqliteDb: SqliteDatabaseLike, tableName: string): ColumnInfo[] {
   return sqliteDb.prepare(`PRAGMA table_info(${tableName})`).all() as ColumnInfo[];
 }
 
@@ -117,7 +129,7 @@ function coerceValue(col: ColumnInfo, rawVal: unknown, mediaDir: string): unknow
 }
 
 function buildWorkbookFromDb(
-  sqliteDb: Database.Database,
+  sqliteDb: SqliteDatabaseLike,
   mediaDir: string,
   redactSensitive: boolean
 ): XLSXModule.WorkBook {
@@ -158,7 +170,7 @@ function buildWorkbookFromDb(
 }
 
 export function writeDatabaseToExcel(
-  sqliteDb: Database.Database,
+  sqliteDb: SqliteDatabaseLike,
   excelPath: string,
   mediaDir: string
 ): void {
@@ -172,7 +184,7 @@ export function writeDatabaseToExcel(
 }
 
 export function buildAdminDownloadExcelBuffer(
-  sqliteDb: Database.Database,
+  sqliteDb: SqliteDatabaseLike,
   mediaDir: string
 ): Buffer {
   const wb = buildWorkbookFromDb(sqliteDb, mediaDir, true);
@@ -180,7 +192,7 @@ export function buildAdminDownloadExcelBuffer(
 }
 
 export function loadExcelBufferIntoDb(
-  sqliteDb: Database.Database,
+  sqliteDb: SqliteDatabaseLike,
   buffer: Buffer,
   mediaDir: string,
   options: { preserveRedactedCredentials?: boolean } = {}

@@ -4,7 +4,7 @@
   "outputDirectory": "dist",
   "functions": {
     "api/index.ts": {
-      "includeFiles": "{data/**,node_modules/better-sqlite3/**}",
+      "includeFiles": "data/**",
       "maxDuration": 30
     }
   },

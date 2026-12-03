@@ -3,9 +3,43 @@ import type { CookieOptions, NextFunction, Request, Response } from 'express';
 import { db, hashPassword, IS_SERVERLESS, verifyPassword } from './db';
 
 const SESSION_COOKIE_NAME = 'hub_plant_session';
-const SESSION_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
 const SESSION_TTL_HOURS = 12;
 const REVOKED_SESSIONS = new Set<string>();
+let cachedSessionSecret: string | null = null;
+
+function getSessionSecret(): string {
+  if (process.env.SESSION_SECRET) {
+    return process.env.SESSION_SECRET;
+  }
+  if (cachedSessionSecret) {
+    return cachedSessionSecret;
+  }
+  try {
+    const firstUser = db
+      .prepare('SELECT password_salt FROM users ORDER BY id ASC LIMIT 1')
+      .get() as { password_salt?: string } | undefined;
+    const plantCfg = db
+      .prepare("SELECT value FROM system_config WHERE key = 'plant_name'")
+      .get() as { value?: string } | undefined;
+    if (firstUser?.password_salt) {
+      cachedSessionSecret = crypto
+        .createHmac('sha256', firstUser.password_salt)
+        .update(`${plantCfg?.value || 'Hub Plant'}|hub-plant-session-v1`)
+        .digest('hex');
+      return cachedSessionSecret;
+    }
+    if (plantCfg?.value) {
+      return crypto
+        .createHash('sha256')
+        .update(`${plantCfg.value}|hub-plant-bootstrap-v1`)
+        .digest('hex');
+    }
+  } catch {
+    // fallback if called before tables exist
+  }
+  cachedSessionSecret = crypto.randomBytes(32).toString('hex');
+  return cachedSessionSecret;
+}
 
 export interface AuthenticatedUser {
   id: number;
@@ -73,7 +107,7 @@ interface SessionTokenPayload {
 
 function signToken(payload: SessionTokenPayload): string {
   const encoded = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
-  const sig = crypto.createHmac('sha256', SESSION_SECRET).update(encoded).digest('hex');
+  const sig = crypto.createHmac('sha256', getSessionSecret()).update(encoded).digest('hex');
   return `${encoded}.${sig}`;
 }
 
@@ -82,7 +116,7 @@ function verifySignedToken(cookieValue: string): { encoded: string; payload: Ses
   if (dotIdx <= 0) return null;
   const encoded = cookieValue.slice(0, dotIdx);
   const sig = cookieValue.slice(dotIdx + 1);
-  const expected = crypto.createHmac('sha256', SESSION_SECRET).update(encoded).digest('hex');
+  const expected = crypto.createHmac('sha256', getSessionSecret()).update(encoded).digest('hex');
   const sigBuf = Buffer.from(sig, 'utf8');
   const expBuf = Buffer.from(expected, 'utf8');
   if (sigBuf.length !== expBuf.length) return null;

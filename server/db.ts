@@ -1,15 +1,17 @@
-import Database from 'better-sqlite3';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import type { Database as SqlJsDatabase, SqlValue } from 'sql.js';
+import initSqlJsModule from 'sql.js/dist/sql-wasm-inline.js';
 
 import {
   buildAdminDownloadExcelBuffer,
   getExcelWorkbookSummary,
   loadExcelBufferIntoDb,
   readExcelSheetForViewer,
+  type SqliteDatabaseLike,
   writeDatabaseToExcel,
 } from './excelDb';
 
@@ -22,6 +24,8 @@ function resolveSeedDataDir(): string {
   const candidates = [
     path.resolve(process.cwd(), 'data'),
     path.resolve(currentDir, '..', 'data'),
+    path.resolve(currentDir, '..', '..', 'data'),
+    '/var/task/data',
   ];
   for (const dir of candidates) {
     if (
@@ -52,8 +56,131 @@ function ensureStorageDirs(): void {
   fs.mkdirSync(MEDIA_DIR, { recursive: true });
 }
 
-const rawDb = new Database(':memory:');
-rawDb.pragma('foreign_keys = ON');
+let innerDb: SqlJsDatabase | null = null;
+let initPromise: Promise<void> | null = null;
+let txDepth = 0;
+
+function requireInnerDb(): SqlJsDatabase {
+  if (!innerDb) {
+    throw new Error('SQLite in-memory engine has not finished initializing.');
+  }
+  return innerDb;
+}
+
+function normalizeParam(v: unknown): SqlValue {
+  if (v === undefined || v === null) return null;
+  if (typeof v === 'boolean') return v ? 1 : 0;
+  if (typeof v === 'bigint') return Number(v);
+  if (v instanceof Date) return v.toISOString();
+  if (v instanceof Uint8Array) return v;
+  if (typeof v === 'number') return Number.isFinite(v) ? v : null;
+  return typeof v === 'string' ? v : String(v);
+}
+
+function normalizeBindArgs(args: unknown[]): SqlValue[] {
+  if (args.length === 1 && Array.isArray(args[0])) {
+    return args[0].map(normalizeParam);
+  }
+  return args.map(normalizeParam);
+}
+
+const rawDb: SqliteDatabaseLike = {
+  exec(sql: string) {
+    requireInnerDb().run(sql);
+  },
+  pragma(pragmaStr: string) {
+    requireInnerDb().run(`PRAGMA ${pragmaStr};`);
+  },
+  transaction<T>(fn: () => T): () => T {
+    return () => {
+      const conn = requireInnerDb();
+      const isOuter = txDepth === 0;
+      if (isOuter) {
+        conn.run('BEGIN');
+      } else {
+        conn.run(`SAVEPOINT sp_${txDepth}`);
+      }
+      txDepth++;
+      try {
+        const result = fn();
+        txDepth--;
+        if (isOuter) {
+          conn.run('COMMIT');
+        } else {
+          conn.run(`RELEASE SAVEPOINT sp_${txDepth}`);
+        }
+        return result;
+      } catch (err) {
+        txDepth--;
+        if (isOuter) {
+          try {
+            conn.run('ROLLBACK');
+          } catch {
+            // ignore rollback error
+          }
+        } else {
+          try {
+            conn.run(`ROLLBACK TO SAVEPOINT sp_${txDepth}`);
+          } catch {
+            // ignore savepoint rollback error
+          }
+        }
+        throw err;
+      }
+    };
+  },
+  prepare(sql: string) {
+    return {
+      run(...args: unknown[]) {
+        const conn = requireInnerDb();
+        const stmt = conn.prepare(sql);
+        try {
+          const params = normalizeBindArgs(args);
+          if (params.length > 0) stmt.bind(params);
+          while (stmt.step()) {
+            // execute statement completely
+          }
+        } finally {
+          stmt.free();
+        }
+        const changes = conn.getRowsModified();
+        let lastInsertRowid = 0;
+        const rowIdRes = conn.exec('SELECT last_insert_rowid() AS id');
+        if (rowIdRes.length > 0 && rowIdRes[0].values.length > 0) {
+          lastInsertRowid = Number(rowIdRes[0].values[0][0] ?? 0);
+        }
+        return { changes, lastInsertRowid };
+      },
+      get(...args: unknown[]) {
+        const conn = requireInnerDb();
+        const stmt = conn.prepare(sql);
+        try {
+          const params = normalizeBindArgs(args);
+          if (params.length > 0) stmt.bind(params);
+          if (!stmt.step()) return undefined;
+          return stmt.getAsObject();
+        } finally {
+          stmt.free();
+        }
+      },
+      all(...args: unknown[]) {
+        const conn = requireInnerDb();
+        const stmt = conn.prepare(sql);
+        try {
+          const params = normalizeBindArgs(args);
+          if (params.length > 0) stmt.bind(params);
+          const rows: Record<string, unknown>[] = [];
+          while (stmt.step()) {
+            rows.push(stmt.getAsObject());
+          }
+          return rows;
+        } finally {
+          stmt.free();
+        }
+      },
+    };
+  },
+};
 
 let dbInitialized = false;
 let isHydratingExcel = false;
@@ -82,22 +209,31 @@ function scheduleExcelFlush(): void {
   }
 }
 
-const rawPrepare = rawDb.prepare.bind(rawDb);
 const MUTATION_RE = /\b(?:INSERT|UPDATE|DELETE|REPLACE)\b/i;
 
-export const db = rawDb;
-(db as unknown as { prepare: typeof rawDb.prepare }).prepare = ((sql: string) => {
-  const stmt = rawPrepare(sql);
-  if (MUTATION_RE.test(sql)) {
-    const origRun = stmt.run.bind(stmt);
-    stmt.run = ((...args: unknown[]) => {
-      const result = origRun(...args);
-      scheduleExcelFlush();
-      return result;
-    }) as typeof stmt.run;
-  }
-  return stmt;
-}) as typeof rawDb.prepare;
+export const db: SqliteDatabaseLike = {
+  exec(sql: string) {
+    return rawDb.exec(sql);
+  },
+  pragma(pragmaStr: string) {
+    return rawDb.pragma(pragmaStr);
+  },
+  transaction<T>(fn: () => T): () => T {
+    return rawDb.transaction(fn);
+  },
+  prepare(sql: string) {
+    const stmt = rawDb.prepare(sql);
+    if (MUTATION_RE.test(sql)) {
+      const origRun = stmt.run;
+      stmt.run = (...args: unknown[]) => {
+        const result = origRun(...args);
+        scheduleExcelFlush();
+        return result;
+      };
+    }
+    return stmt;
+  },
+};
 
 export function getDbPaths() {
   return {
@@ -421,56 +557,72 @@ CREATE INDEX IF NOT EXISTS idx_audit_logs_created ON audit_logs(created_at DESC)
 CREATE INDEX IF NOT EXISTS idx_login_history_created ON login_history(created_at DESC);
 `;
 
-export function initializeDatabase() {
+export async function initializeDatabase(): Promise<void> {
   if (dbInitialized) return;
-  ensureStorageDirs();
+  if (initPromise) return initPromise;
 
-  if (IS_SERVERLESS && !fs.existsSync(EXCEL_DB_PATH) && fs.existsSync(SEED_EXCEL_DB_PATH)) {
-    fs.copyFileSync(SEED_EXCEL_DB_PATH, EXCEL_DB_PATH);
-    if (fs.existsSync(SEED_MEDIA_DIR)) {
-      for (const file of fs.readdirSync(SEED_MEDIA_DIR)) {
-        const srcFile = path.join(SEED_MEDIA_DIR, file);
-        const destFile = path.join(MEDIA_DIR, file);
-        if (fs.statSync(srcFile).isFile() && !fs.existsSync(destFile)) {
-          fs.copyFileSync(srcFile, destFile);
+  initPromise = (async () => {
+    ensureStorageDirs();
+
+    const initSqlJs =
+      (initSqlJsModule as unknown as { default?: typeof initSqlJsModule }).default ||
+      initSqlJsModule;
+    const SQL = await initSqlJs();
+    innerDb = new SQL.Database();
+    rawDb.pragma('foreign_keys = ON');
+
+    if (IS_SERVERLESS && !fs.existsSync(EXCEL_DB_PATH) && fs.existsSync(SEED_EXCEL_DB_PATH)) {
+      fs.copyFileSync(SEED_EXCEL_DB_PATH, EXCEL_DB_PATH);
+      if (fs.existsSync(SEED_MEDIA_DIR)) {
+        for (const file of fs.readdirSync(SEED_MEDIA_DIR)) {
+          const srcFile = path.join(SEED_MEDIA_DIR, file);
+          const destFile = path.join(MEDIA_DIR, file);
+          if (fs.statSync(srcFile).isFile() && !fs.existsSync(destFile)) {
+            fs.copyFileSync(srcFile, destFile);
+          }
         }
       }
     }
-  }
 
-  if (!fs.existsSync(EXCEL_DB_PATH) && fs.existsSync(LEGACY_EXCEL_DB_PATH)) {
-    fs.copyFileSync(LEGACY_EXCEL_DB_PATH, EXCEL_DB_PATH);
-  }
+    if (!fs.existsSync(EXCEL_DB_PATH) && fs.existsSync(LEGACY_EXCEL_DB_PATH)) {
+      fs.copyFileSync(LEGACY_EXCEL_DB_PATH, EXCEL_DB_PATH);
+    }
 
-  isHydratingExcel = true;
-  try {
-    rawDb.exec(SQL_SCHEMA);
+    isHydratingExcel = true;
+    try {
+      rawDb.exec(SQL_SCHEMA);
 
-    if (fs.existsSync(EXCEL_DB_PATH)) {
-      const buf = fs.readFileSync(EXCEL_DB_PATH);
-      loadExcelBufferIntoDb(rawDb, buf, MEDIA_DIR, { preserveRedactedCredentials: false });
-      const roleCount = (rawDb.prepare('SELECT COUNT(*) as c FROM roles').get() as { c: number }).c;
-      if (roleCount === 0) {
-        seedDatabaseIfEmpty();
+      if (fs.existsSync(EXCEL_DB_PATH)) {
+        const buf = fs.readFileSync(EXCEL_DB_PATH);
+        loadExcelBufferIntoDb(rawDb, buf, MEDIA_DIR, { preserveRedactedCredentials: false });
+        const roleCount = (rawDb.prepare('SELECT COUNT(*) as c FROM roles').get() as { c: number }).c;
+        if (roleCount === 0) {
+          seedDatabaseIfEmpty();
+        } else {
+          syncRolesAndPermissions();
+        }
+        writeDatabaseToExcel(rawDb, EXCEL_DB_PATH, MEDIA_DIR);
+        if (!IS_SERVERLESS && fs.existsSync(LEGACY_EXCEL_DB_PATH)) {
+          try {
+            fs.unlinkSync(LEGACY_EXCEL_DB_PATH);
+          } catch {
+            // ignore cleanup failure
+          }
+        }
       } else {
-        syncRolesAndPermissions();
+        seedDatabaseIfEmpty();
+        writeDatabaseToExcel(rawDb, EXCEL_DB_PATH, MEDIA_DIR);
       }
-      writeDatabaseToExcel(rawDb, EXCEL_DB_PATH, MEDIA_DIR);
-      if (!IS_SERVERLESS && fs.existsSync(LEGACY_EXCEL_DB_PATH)) {
-        try {
-          fs.unlinkSync(LEGACY_EXCEL_DB_PATH);
-        } catch {
-          // ignore cleanup failure
-        }
-      }
-    } else {
-      seedDatabaseIfEmpty();
-      writeDatabaseToExcel(rawDb, EXCEL_DB_PATH, MEDIA_DIR);
+      dbInitialized = true;
+    } catch (err) {
+      initPromise = null;
+      throw err;
+    } finally {
+      isHydratingExcel = false;
     }
-    dbInitialized = true;
-  } finally {
-    isHydratingExcel = false;
-  }
+  })();
+
+  return initPromise;
 }
 
 export function reloadFromExcelDisk(): { loadedSheets: string[]; totalRowsLoaded: number } {

@@ -8,8 +8,8 @@ dotenv.config();
 
 let cachedApp: express.Express | null = null;
 
-export function getApiApp(): express.Express {
-  initializeDatabase();
+export async function getApiApp(): Promise<express.Express> {
+  await initializeDatabase();
   if (cachedApp) return cachedApp;
 
   const app = express();

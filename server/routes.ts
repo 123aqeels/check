@@ -11,6 +11,7 @@ import {
   logAudit,
   requireAuth,
   requirePermission,
+  resolveAssignedRoles,
   revokeSessionToken,
   setSessionCookie,
   type AuthedRequest,
@@ -207,10 +208,16 @@ export function createApiRouter() {
 
   router.get('/hosts', requireAuth, (_req: AuthedRequest, res: Response) => {
     const hosts = db.prepare(`
-      SELECT u.id, u.employee_id, u.full_name, u.department, u.email, u.phone, r.code as role_code
+      SELECT u.id, u.employee_id, u.full_name, u.department, u.email, u.phone, r.code as role_code, u.assigned_roles
       FROM users u
       JOIN roles r ON r.id = u.role_id
-      WHERE u.is_active = 1 AND r.code = 'HOST_EMPLOYEE'
+      WHERE u.is_active = 1
+        AND r.code NOT IN ('SECURITY_ADMIN', 'SITE_MANAGER', 'SECURITY_OFFICER')
+        AND (
+          r.code = 'HOST_EMPLOYEE'
+          OR (',' || COALESCE(u.assigned_roles, '') || ',') LIKE '%,HOST_EMPLOYEE,%'
+          OR COALESCE(u.assigned_roles, '') = ''
+        )
       ORDER BY u.full_name ASC
     `).all();
     res.json({ hosts });
@@ -268,12 +275,15 @@ export function createApiRouter() {
     const params: unknown[] = [];
 
     // RBAC scope
-    if (user.role_code === 'DEPT_REQUESTOR') {
-      where.push('r.requestor_user_id = ?');
-      params.push(user.id);
-    } else if (user.role_code === 'HOST_EMPLOYEE') {
-      where.push('(r.visitor_host_user_id = ? OR lower(r.visitor_host_name) = lower(?) OR r.requestor_user_id = ?)');
-      params.push(user.id, user.full_name, user.id);
+    if (!user.permissions.includes('requests:view_all')) {
+      const hasHostRole = user.role_codes.includes('HOST_EMPLOYEE');
+      if (hasHostRole) {
+        where.push('(r.visitor_host_user_id = ? OR lower(r.visitor_host_name) = lower(?) OR r.requestor_user_id = ?)');
+        params.push(user.id, user.full_name, user.id);
+      } else {
+        where.push('r.requestor_user_id = ?');
+        params.push(user.id);
+      }
     }
 
     if (q) {
@@ -366,16 +376,14 @@ export function createApiRouter() {
     }
 
     if (!user.permissions.includes('requests:view_all')) {
-      const isDeptMatch =
-        user.role_code === 'DEPT_REQUESTOR' && requestRow.requestor_user_id === user.id;
+      const hasHostRole = user.role_codes.includes('HOST_EMPLOYEE');
       const isHostMatch =
-        user.role_code === 'HOST_EMPLOYEE' &&
+        hasHostRole &&
         (requestRow.visitor_host_user_id === user.id ||
-          String(requestRow.visitor_host_name || '').trim().toLowerCase() === user.full_name.trim().toLowerCase() ||
-          requestRow.requestor_user_id === user.id);
+          String(requestRow.visitor_host_name || '').trim().toLowerCase() === user.full_name.trim().toLowerCase());
       const isOwner = requestRow.requestor_user_id === user.id;
 
-      if (!isDeptMatch && !isHostMatch && !isOwner) {
+      if (!isHostMatch && !isOwner) {
         logAudit({
           user,
           action: 'ACCESS_DENIED',
@@ -412,7 +420,19 @@ export function createApiRouter() {
     let resolvedHostName = String(body.visitor_host_name || '').trim();
     if (resolvedHostId) {
       const hostRow = db
-        .prepare("SELECT u.id, u.full_name FROM users u JOIN roles r ON r.id = u.role_id WHERE u.id = ? AND u.is_active = 1 AND r.code = 'HOST_EMPLOYEE'")
+        .prepare(`
+          SELECT u.id, u.full_name
+          FROM users u
+          JOIN roles r ON r.id = u.role_id
+          WHERE u.id = ?
+            AND u.is_active = 1
+            AND r.code NOT IN ('SECURITY_ADMIN', 'SITE_MANAGER', 'SECURITY_OFFICER')
+            AND (
+              r.code = 'HOST_EMPLOYEE'
+              OR (',' || COALESCE(u.assigned_roles, '') || ',') LIKE '%,HOST_EMPLOYEE,%'
+              OR COALESCE(u.assigned_roles, '') = ''
+            )
+        `)
         .get(resolvedHostId) as { id: number; full_name: string } | undefined;
       if (!hostRow) {
         res.status(400).json({ error: 'Selected host employee must be a registered, active Host account.' });
@@ -1393,12 +1413,17 @@ export function createApiRouter() {
   // ---------------- NOTIFICATIONS ----------------
   router.get('/notifications', requireAuth, (req: AuthedRequest, res: Response) => {
     const user = req.user!;
+    const rolePlaceholders = user.role_codes.map(() => '?').join(', ');
     const localRows = db.prepare(`
       SELECT * FROM notifications
-      WHERE channel = 'LOCAL' AND (user_id = ? OR target_role = ? OR ? = 'SECURITY_ADMIN')
+      WHERE channel = 'LOCAL' AND (
+        user_id = ?
+        OR (user_id IS NULL AND target_role IN (${rolePlaceholders}))
+        OR ? = 'SECURITY_ADMIN'
+      )
       ORDER BY created_at DESC, id DESC
       LIMIT 40
-    `).all(user.id, user.role_code, user.role_code);
+    `).all(user.id, ...user.role_codes, user.role_code);
 
     const outboxRows = ['SECURITY_ADMIN', 'SITE_MANAGER', 'SECURITY_OFFICER'].includes(user.role_code)
       ? db.prepare(`
@@ -1422,7 +1447,8 @@ export function createApiRouter() {
       return;
     }
     const user = req.user!;
-    if (user.role_code !== 'SECURITY_ADMIN' && notif.user_id !== user.id && notif.target_role !== user.role_code) {
+    const roleMatch = notif.user_id === null && Boolean(notif.target_role && user.role_codes.includes(notif.target_role));
+    if (user.role_code !== 'SECURITY_ADMIN' && notif.user_id !== user.id && !roleMatch) {
       res.status(403).json({ error: 'Permission denied for this notification.' });
       return;
     }
@@ -1432,7 +1458,11 @@ export function createApiRouter() {
 
   router.post('/notifications/read-all', requireAuth, (req: AuthedRequest, res: Response) => {
     const user = req.user!;
-    db.prepare('UPDATE notifications SET is_read = 1 WHERE user_id = ? OR target_role = ?').run(user.id, user.role_code);
+    const rolePlaceholders = user.role_codes.map(() => '?').join(', ');
+    db.prepare(`UPDATE notifications SET is_read = 1 WHERE user_id = ? OR (user_id IS NULL AND target_role IN (${rolePlaceholders}))`).run(
+      user.id,
+      ...user.role_codes
+    );
     res.json({ ok: true });
   });
 
@@ -1446,10 +1476,7 @@ export function createApiRouter() {
     const hasGlobalView = user.permissions.includes('requests:view_all');
 
     if (!hasGlobalView) {
-      if (user.role_code === 'DEPT_REQUESTOR') {
-        scopeWhere.push('requestor_user_id = ?');
-        scopeParams.push(user.id);
-      } else if (user.role_code === 'HOST_EMPLOYEE') {
+      if (user.role_codes.includes('HOST_EMPLOYEE')) {
         scopeWhere.push('(visitor_host_user_id = ? OR lower(visitor_host_name) = lower(?) OR requestor_user_id = ?)');
         scopeParams.push(user.id, user.full_name, user.id);
       } else {
@@ -1481,6 +1508,11 @@ export function createApiRouter() {
       FROM requests
       WHERE (visitor_host_user_id = ? OR lower(visitor_host_name) = lower(?)) AND status != 'Draft'
     `).get(user.id, user.full_name) as { c: number }).c;
+    const requesterSubmittedCount = (db.prepare(`
+      SELECT COUNT(*) as c
+      FROM requests
+      WHERE requestor_user_id = ? AND status != 'Draft'
+    `).get(user.id) as { c: number }).c;
 
     const monthlyTrends = db.prepare(`
       SELECT substr(arrival_date, 1, 7) as month,
@@ -1550,6 +1582,7 @@ export function createApiRouter() {
         expiredApprovals,
         hostRequestedPeople,
         hostAssignedRequests,
+        requesterSubmittedCount,
       },
       managementMetrics: {
         monthlyTrends,
@@ -1619,20 +1652,53 @@ export function createApiRouter() {
   });
 
   router.get('/users', requireAuth, requirePermission('admin:users'), (_req: AuthedRequest, res: Response) => {
-    const users = db.prepare(`
+    const rawUsers = db.prepare(`
       SELECT u.id, u.employee_id, u.username, u.full_name, u.cnic, u.email, u.department, u.phone,
-             u.role_id, r.code as role_code, r.name as role_name, r.access_level, u.can_approve,
+             u.role_id, u.assigned_roles, r.code as role_code, r.name as role_name, r.access_level, u.can_approve,
              u.is_active, u.failed_login_attempts, u.locked_until, u.last_login_at, u.last_login_ip, u.created_at
       FROM users u
       JOIN roles r ON r.id = u.role_id
       ORDER BY u.id ASC
-    `).all();
+    `).all() as Array<Record<string, unknown>>;
+
+    const users = rawUsers.map((u) => {
+      const resolved = resolveAssignedRoles(
+        String(u.role_code || ''),
+        String(u.role_name || ''),
+        u.assigned_roles ? String(u.assigned_roles) : ''
+      );
+      return {
+        ...u,
+        assigned_roles: resolved.assigned_roles,
+        role_codes: resolved.role_codes,
+        role_names: resolved.role_names,
+        role_name: resolved.display_role_name,
+      };
+    });
     res.json({ users });
   });
 
   router.post('/users', requireAuth, requirePermission('admin:users'), (req: AuthedRequest, res: Response) => {
-    const { employee_id, username, full_name, cnic, email, department, phone, role_id, role_code, password, can_approve } = req.body || {};
-    if (!username || !full_name || !email || (!role_id && !role_code) || !password) {
+    const {
+      employee_id,
+      username,
+      full_name,
+      cnic,
+      email,
+      department,
+      phone,
+      role_id,
+      role_code,
+      role_codes,
+      password,
+      can_approve,
+    } = req.body || {};
+
+    const requestedRoleCodes = Array.isArray(role_codes)
+      ? role_codes.map((c: unknown) => String(c || '').trim()).filter(Boolean)
+      : [];
+
+    if (!username || !full_name || !email || (!role_id && !role_code && requestedRoleCodes.length === 0) || !password) {
       res.status(400).json({ error: 'Full name, username, email, role, and password are required.' });
       return;
     }
@@ -1658,17 +1724,32 @@ export function createApiRouter() {
       return;
     }
 
-    const roleRow = role_code
-      ? (db.prepare('SELECT id, code, name FROM roles WHERE code = ?').get(String(role_code)) as { id: number; code: string; name: string } | undefined)
+    const EXCLUSIVE_CODES = ['SECURITY_ADMIN', 'SITE_MANAGER', 'SECURITY_OFFICER'];
+    let primaryRoleCode = role_code ? String(role_code).trim() : '';
+    if (!primaryRoleCode && requestedRoleCodes.length > 0) {
+      const excl = requestedRoleCodes.find((c) => EXCLUSIVE_CODES.includes(c));
+      primaryRoleCode = excl || (requestedRoleCodes.includes('DEPT_REQUESTOR') ? 'DEPT_REQUESTOR' : requestedRoleCodes[0]);
+    }
+
+    const roleRow = primaryRoleCode
+      ? (db.prepare('SELECT id, code, name FROM roles WHERE code = ?').get(primaryRoleCode) as { id: number; code: string; name: string } | undefined)
       : (db.prepare('SELECT id, code, name FROM roles WHERE id = ?').get(Number(role_id)) as { id: number; code: string; name: string } | undefined);
     if (!roleRow) {
       res.status(400).json({ error: 'Selected role does not exist.' });
       return;
     }
 
+    const resolvedRoles = EXCLUSIVE_CODES.includes(roleRow.code)
+      ? resolveAssignedRoles(roleRow.code, roleRow.name, roleRow.code)
+      : resolveAssignedRoles(
+          roleRow.code,
+          roleRow.name,
+          requestedRoleCodes.length > 0 ? requestedRoleCodes.join(',') : 'DEPT_REQUESTOR,HOST_EMPLOYEE'
+        );
+
     const cleanCnic = String(cnic || '').trim();
     const cleanPhone = String(phone || '').trim();
-    if (roleRow.code === 'DEPT_REQUESTOR' && !cleanPhone) {
+    if (resolvedRoles.role_codes.includes('DEPT_REQUESTOR') && !cleanPhone) {
       res.status(400).json({ error: 'Contact number is required when registering a Requester account.' });
       return;
     }
@@ -1707,8 +1788,8 @@ export function createApiRouter() {
     try {
       const { hash, salt } = hashPassword(String(password));
       const result = db.prepare(`
-        INSERT INTO users (employee_id, username, full_name, cnic, email, department, phone, role_id, can_approve, password_hash, password_salt)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO users (employee_id, username, full_name, cnic, email, department, phone, role_id, assigned_roles, can_approve, password_hash, password_salt)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).run(
         resolvedEmpId,
         cleanUsername,
@@ -1718,6 +1799,7 @@ export function createApiRouter() {
         resolvedDept,
         cleanPhone,
         roleRow.id,
+        resolvedRoles.assigned_roles,
         resolvedCanApprove,
         hash,
         salt
@@ -1727,10 +1809,17 @@ export function createApiRouter() {
         action: 'CREATE_USER',
         entityType: 'USER',
         entityId: String(result.lastInsertRowid),
-        details: `Admin registered user ${cleanUsername} (${resolvedEmpId}) as ${roleRow.name} (${roleRow.code})`,
+        details: `Admin registered user ${cleanUsername} (${resolvedEmpId}) as ${resolvedRoles.display_role_name} (${resolvedRoles.assigned_roles})`,
         req,
       });
-      res.status(201).json({ id: result.lastInsertRowid, username: cleanUsername, role_code: roleRow.code, role_name: roleRow.name });
+      res.status(201).json({
+        id: result.lastInsertRowid,
+        username: cleanUsername,
+        role_code: resolvedRoles.role_codes[0],
+        role_name: resolvedRoles.display_role_name,
+        assigned_roles: resolvedRoles.assigned_roles,
+        role_codes: resolvedRoles.role_codes,
+      });
     } catch (err) {
       res.status(409).json({ error: `Unable to create user: ${(err as Error).message}` });
     }
@@ -1738,13 +1827,13 @@ export function createApiRouter() {
 
   router.put('/users/:id', requireAuth, requirePermission('admin:users'), (req: AuthedRequest, res: Response) => {
     const id = Number(req.params.id);
-    const { full_name, cnic, email, department, phone, role_id, is_active, can_approve, password } = req.body || {};
+    const { full_name, cnic, email, department, phone, role_id, role_codes, is_active, can_approve, password } = req.body || {};
     const targetUser = db.prepare(`
-      SELECT u.id, u.username, u.role_id, r.code as role_code
+      SELECT u.id, u.username, u.role_id, u.assigned_roles, r.code as role_code, r.name as role_name
       FROM users u
       JOIN roles r ON r.id = u.role_id
       WHERE u.id = ?
-    `).get(id) as { id: number; username: string; role_id: number; role_code: string } | undefined;
+    `).get(id) as { id: number; username: string; role_id: number; assigned_roles: string; role_code: string; role_name: string } | undefined;
 
     if (!targetUser) {
       res.status(404).json({ error: 'User account not found.' });
@@ -1756,9 +1845,20 @@ export function createApiRouter() {
       return;
     }
 
+    const EXCLUSIVE_CODES = ['SECURITY_ADMIN', 'SITE_MANAGER', 'SECURITY_OFFICER'];
+    let nextRoleId: number | null = null;
     let nextRoleCode = targetUser.role_code;
-    if (role_id) {
-      const nextRole = db.prepare('SELECT id, code FROM roles WHERE id = ?').get(Number(role_id)) as { id: number; code: string } | undefined;
+    let nextRoleName = targetUser.role_name;
+    let nextAssignedRoles: string | null = null;
+
+    const requestedCodes = Array.isArray(role_codes)
+      ? role_codes.map((c: unknown) => String(c || '').trim()).filter(Boolean)
+      : null;
+
+    if (requestedCodes && requestedCodes.length > 0) {
+      const excl = requestedCodes.find((c) => EXCLUSIVE_CODES.includes(c));
+      const targetPrimaryCode = excl || (requestedCodes.includes('DEPT_REQUESTOR') ? 'DEPT_REQUESTOR' : requestedCodes[0]);
+      const nextRole = db.prepare('SELECT id, code, name FROM roles WHERE code = ?').get(targetPrimaryCode) as { id: number; code: string; name: string } | undefined;
       if (!nextRole) {
         res.status(400).json({ error: 'Selected role does not exist.' });
         return;
@@ -1767,7 +1867,29 @@ export function createApiRouter() {
         res.status(400).json({ error: 'Primary Admin or self-account must retain the Security Administrator role.' });
         return;
       }
+      nextRoleId = nextRole.id;
       nextRoleCode = nextRole.code;
+      nextRoleName = nextRole.name;
+      const resolved = EXCLUSIVE_CODES.includes(nextRole.code)
+        ? resolveAssignedRoles(nextRole.code, nextRole.name, nextRole.code)
+        : resolveAssignedRoles(nextRole.code, nextRole.name, requestedCodes.join(','));
+      nextAssignedRoles = resolved.assigned_roles;
+    } else if (role_id) {
+      const nextRole = db.prepare('SELECT id, code, name FROM roles WHERE id = ?').get(Number(role_id)) as { id: number; code: string; name: string } | undefined;
+      if (!nextRole) {
+        res.status(400).json({ error: 'Selected role does not exist.' });
+        return;
+      }
+      if ((targetUser.id === req.user!.id || targetUser.username === 'admin') && nextRole.code !== 'SECURITY_ADMIN') {
+        res.status(400).json({ error: 'Primary Admin or self-account must retain the Security Administrator role.' });
+        return;
+      }
+      nextRoleId = nextRole.id;
+      nextRoleCode = nextRole.code;
+      nextRoleName = nextRole.name;
+      nextAssignedRoles = EXCLUSIVE_CODES.includes(nextRole.code)
+        ? nextRole.code
+        : 'DEPT_REQUESTOR,HOST_EMPLOYEE';
     }
 
     if (cnic !== undefined && String(cnic).trim() && !CNIC_REGEX.test(String(cnic).trim())) {
@@ -1801,6 +1923,7 @@ export function createApiRouter() {
           department = COALESCE(?, department),
           phone = COALESCE(?, phone),
           role_id = COALESCE(?, role_id),
+          assigned_roles = COALESCE(?, assigned_roles),
           is_active = COALESCE(?, is_active),
           can_approve = COALESCE(?, can_approve),
           updated_at = datetime('now')
@@ -1811,7 +1934,8 @@ export function createApiRouter() {
         email !== undefined ? String(email).trim().toLowerCase() : null,
         department !== undefined ? String(department).trim() : null,
         phone !== undefined ? String(phone).trim() : null,
-        role_id ? Number(role_id) : null,
+        nextRoleId,
+        nextAssignedRoles,
         is_active !== undefined ? (is_active ? 1 : 0) : null,
         nextCanApprove,
         id
@@ -1827,10 +1951,10 @@ export function createApiRouter() {
         action: 'UPDATE_USER',
         entityType: 'USER',
         entityId: String(id),
-        details: `Updated user account #${id} (${targetUser.username})`,
+        details: `Updated user account #${id} (${targetUser.username}${nextAssignedRoles ? ` · roles: ${nextAssignedRoles}` : ''})`,
         req,
       });
-      res.json({ ok: true });
+      res.json({ ok: true, role_name: nextRoleName });
     } catch (err) {
       res.status(409).json({ error: `Unable to update user: ${(err as Error).message}` });
     }

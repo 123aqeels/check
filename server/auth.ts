@@ -53,9 +53,58 @@ export interface AuthenticatedUser {
   role_id: number;
   role_code: string;
   role_name: string;
+  assigned_roles: string;
+  role_codes: string[];
+  role_names: string[];
   access_level: 'Admin' | 'Site Manager' | 'Security Officer' | 'User';
   can_approve: number;
   permissions: string[];
+}
+
+const EXCLUSIVE_ROLE_CODES = new Set(['SECURITY_ADMIN', 'SITE_MANAGER', 'SECURITY_OFFICER']);
+const ROLE_LABEL_MAP: Record<string, string> = {
+  SECURITY_ADMIN: 'Admin',
+  SITE_MANAGER: 'Site Manager',
+  SECURITY_OFFICER: 'Security Officer',
+  DEPT_REQUESTOR: 'Requester',
+  HOST_EMPLOYEE: 'Host',
+};
+
+export function resolveAssignedRoles(
+  primaryRoleCode: string,
+  primaryRoleName: string,
+  assignedRolesRaw?: string | null
+): {
+  assigned_roles: string;
+  role_codes: string[];
+  role_names: string[];
+  display_role_name: string;
+} {
+  if (EXCLUSIVE_ROLE_CODES.has(primaryRoleCode)) {
+    return {
+      assigned_roles: primaryRoleCode,
+      role_codes: [primaryRoleCode],
+      role_names: [ROLE_LABEL_MAP[primaryRoleCode] || primaryRoleName],
+      display_role_name: ROLE_LABEL_MAP[primaryRoleCode] || primaryRoleName,
+    };
+  }
+
+  const parsed = String(assignedRolesRaw || '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter((s) => s === 'DEPT_REQUESTOR' || s === 'HOST_EMPLOYEE');
+
+  const unique = Array.from(new Set(parsed.length > 0 ? parsed : ['DEPT_REQUESTOR', 'HOST_EMPLOYEE']));
+  const ordered = ['DEPT_REQUESTOR', 'HOST_EMPLOYEE'].filter((code) => unique.includes(code));
+  const finalCodes = ordered.length > 0 ? ordered : ['DEPT_REQUESTOR', 'HOST_EMPLOYEE'];
+  const roleNames = finalCodes.map((c) => ROLE_LABEL_MAP[c] || c);
+
+  return {
+    assigned_roles: finalCodes.join(','),
+    role_codes: finalCodes,
+    role_names: roleNames,
+    display_role_name: roleNames.join(' & '),
+  };
 }
 
 export interface AuthedRequest extends Request {
@@ -151,20 +200,24 @@ function hashToken(rawToken: string): string {
 export function loadUserWithPermissions(userId: number): AuthenticatedUser | null {
   const userRow = db.prepare(`
     SELECT u.id, u.employee_id, u.username, u.full_name, u.cnic, u.email, u.department, u.phone,
-           u.role_id, u.can_approve, u.is_active, r.code as role_code, r.name as role_name, r.access_level
+           u.role_id, u.assigned_roles, u.can_approve, u.is_active,
+           r.code as role_code, r.name as role_name, r.access_level
     FROM users u
     JOIN roles r ON r.id = u.role_id
     WHERE u.id = ?
-  `).get(userId) as (AuthenticatedUser & { is_active: number }) | undefined;
+  `).get(userId) as (AuthenticatedUser & { is_active: number; assigned_roles?: string | null }) | undefined;
 
   if (!userRow || !userRow.is_active) return null;
 
+  const resolved = resolveAssignedRoles(userRow.role_code, userRow.role_name, userRow.assigned_roles);
+  const placeholders = resolved.role_codes.map(() => '?').join(', ');
   const permRows = db.prepare(`
-    SELECT p.code
+    SELECT DISTINCT p.code
     FROM role_permissions rp
     JOIN permissions p ON p.id = rp.permission_id
-    WHERE rp.role_id = ?
-  `).all(userRow.role_id) as { code: string }[];
+    JOIN roles r ON r.id = rp.role_id
+    WHERE r.code IN (${placeholders})
+  `).all(...resolved.role_codes) as { code: string }[];
 
   return {
     id: userRow.id,
@@ -176,8 +229,11 @@ export function loadUserWithPermissions(userId: number): AuthenticatedUser | nul
     department: userRow.department,
     phone: userRow.phone,
     role_id: userRow.role_id,
-    role_code: userRow.role_code,
-    role_name: userRow.role_name,
+    role_code: resolved.role_codes[0] || userRow.role_code,
+    role_name: resolved.display_role_name,
+    assigned_roles: resolved.assigned_roles,
+    role_codes: resolved.role_codes,
+    role_names: resolved.role_names,
     access_level: userRow.access_level,
     can_approve: userRow.can_approve ?? 1,
     permissions: permRows.map((p) => p.code),

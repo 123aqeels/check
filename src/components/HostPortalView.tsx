@@ -117,9 +117,16 @@ export const HostPortalView: React.FC<HostPortalViewProps> = ({
             >
               <div className="space-y-2">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="font-mono text-xs font-semibold text-slate-500 dark:text-slate-400">
-                    {r.request_number}
-                  </span>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-mono text-xs font-semibold text-slate-500 dark:text-slate-400">
+                      {r.request_number}
+                    </span>
+                    {r.requestor_user_id === user.id && (
+                      <span className="inline-flex items-center rounded-md border border-amber-300 bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-900 dark:border-amber-800 dark:bg-amber-950/60 dark:text-amber-300">
+                        Requester &amp; Host
+                      </span>
+                    )}
+                  </div>
                   <StatusIndicator
                     status={r.status}
                     rejectedByName={r.rejected_by_name}
@@ -135,8 +142,8 @@ export const HostPortalView: React.FC<HostPortalViewProps> = ({
                 <p className="text-xs text-slate-700 dark:text-slate-300">
                   Subject: {r.meeting_subject} · Area: {r.visiting_area} ({r.building})
                 </p>
-                <p className="font-mono text-xs text-slate-500 dark:text-slate-400">
-                  Dates: {r.arrival_date} to {r.departure_date}
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Requested by: {r.requestor_name} · Dates: <span className="font-mono">{r.arrival_date} to {r.departure_date}</span>
                 </p>
               </div>
 

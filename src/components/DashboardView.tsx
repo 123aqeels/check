@@ -22,6 +22,29 @@ interface DashboardViewProps {
   onSelectRequest: (req: VisitorRequest) => void;
 }
 
+function getUserParticipation(
+  r: VisitorRequest,
+  user: User
+): 'Requester & Host' | 'Requester' | 'Host' | null {
+  const isRequester = r.requestor_user_id === user.id;
+  const isHost =
+    r.visitor_host_user_id === user.id ||
+    (r.visitor_host_name || '').trim().toLowerCase() === user.full_name.trim().toLowerCase();
+  if (isRequester && isHost) return 'Requester & Host';
+  if (isRequester) return 'Requester';
+  if (isHost) return 'Host';
+  return null;
+}
+
+const PARTICIPATION_BADGE_STYLES: Record<'Requester & Host' | 'Requester' | 'Host', string> = {
+  'Requester & Host':
+    'border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-800 dark:bg-amber-950/60 dark:text-amber-300',
+  Requester:
+    'border-sky-300 bg-sky-50 text-sky-900 dark:border-sky-800 dark:bg-sky-950/60 dark:text-sky-300',
+  Host:
+    'border-indigo-300 bg-indigo-50 text-indigo-900 dark:border-indigo-800 dark:bg-indigo-950/60 dark:text-indigo-300',
+};
+
 export const DashboardView: React.FC<DashboardViewProps> = ({
   user,
   analytics,
@@ -62,8 +85,68 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   };
 
   const role = user.role_code;
+  const roleCodes = user.role_codes && user.role_codes.length > 0 ? user.role_codes : [user.role_code];
+  const isRequesterRole = roleCodes.includes('DEPT_REQUESTOR');
+  const isHostRole = roleCodes.includes('HOST_EMPLOYEE');
+  const isDualRequesterHost =
+    isRequesterRole &&
+    isHostRole &&
+    role !== 'SECURITY_ADMIN' &&
+    role !== 'SITE_MANAGER' &&
+    role !== 'SECURITY_OFFICER';
+
+  const requesterSubmittedCount =
+    sec.requesterSubmittedCount ??
+    requests.filter((r) => r.status !== 'Draft' && r.requestor_user_id === user.id).length;
 
   const kpiCards = (() => {
+    if (isDualRequesterHost) {
+      return [
+        {
+          label: 'Submitted as Requester',
+          value: requesterSubmittedCount,
+          sub: 'Visitor requests you submitted',
+          Icon: Users,
+          tone: 'text-sky-700 dark:text-sky-400',
+        },
+        {
+          label: 'Requests as Host',
+          value: sec.hostAssignedRequests,
+          sub: `${sec.hostRequestedPeople} visitor(s) under your name`,
+          Icon: UserCheck,
+          tone: 'text-amber-700 dark:text-amber-400',
+        },
+        {
+          label: 'Awaiting Site Manager',
+          value: sec.pendingSiteManager,
+          sub: 'Submitted / Under Review',
+          Icon: Clock,
+          tone: 'text-slate-900 dark:text-white',
+        },
+        {
+          label: 'Site Manager Approved',
+          value: sec.siteManagerApproved,
+          sub: 'Awaiting Security Officer',
+          Icon: UserCheck,
+          tone: 'text-indigo-700 dark:text-indigo-400',
+        },
+        {
+          label: 'Security Officer Approved',
+          value: sec.secOfficerApproved,
+          sub: 'Cleared for plant entry',
+          Icon: ShieldCheck,
+          tone: 'text-emerald-700 dark:text-emerald-400',
+        },
+        {
+          label: 'Rejected Requests',
+          value: sec.rejectedRequests,
+          sub: 'Denied gate access',
+          Icon: XCircle,
+          tone: 'text-red-700 dark:text-red-400',
+        },
+      ];
+    }
+
     if (role === 'HOST_EMPLOYEE') {
       return [
         {
@@ -216,15 +299,17 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div>
           <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
-            {role === 'DEPT_REQUESTOR'
-              ? 'Requester Portal & Request History'
-              : role === 'HOST_EMPLOYEE'
-                ? 'Host Employee Overview'
-                : role === 'SITE_MANAGER'
-                  ? 'Site Manager Approval & Request Dashboard'
-                  : role === 'SECURITY_OFFICER'
-                    ? 'Security Officer Operations Dashboard'
-                    : 'Plant Security Admin Overview (View-Only)'}
+            {isDualRequesterHost
+              ? 'Requester & Host Portal Overview'
+              : role === 'DEPT_REQUESTOR'
+                ? 'Requester Portal & Request History'
+                : role === 'HOST_EMPLOYEE'
+                  ? 'Host Employee Overview'
+                  : role === 'SITE_MANAGER'
+                    ? 'Site Manager Approval & Request Dashboard'
+                    : role === 'SECURITY_OFFICER'
+                      ? 'Security Officer Operations Dashboard'
+                      : 'Plant Security Admin Overview (View-Only)'}
           </h1>
           <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
             Signed in as {user.full_name} · {user.role_name} · {user.department}
@@ -414,11 +499,13 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-4">
           <div>
             <h2 className="text-base font-semibold text-slate-900 dark:text-white">
-              {role === 'DEPT_REQUESTOR'
-                ? 'My Request History & Host Details'
-                : role === 'HOST_EMPLOYEE'
-                  ? 'Requests Under Your Name & Submitted Requests'
-                  : 'All Past & Current Visitor Requests'}
+              {isDualRequesterHost
+                ? 'My Requests & Hosted Visitors History'
+                : role === 'DEPT_REQUESTOR'
+                  ? 'My Request History & Host Details'
+                  : role === 'HOST_EMPLOYEE'
+                    ? 'Requests Under Your Name & Submitted Requests'
+                    : 'All Past & Current Visitor Requests'}
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
               Workflow trail: Submitted → Site Manager Approved → Security Officer Approved (or Rejected)
@@ -444,6 +531,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               <thead>
                 <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 text-xs font-semibold text-slate-600 dark:text-slate-400">
                   <th className="py-2.5 px-4">Request ID</th>
+                  <th className="py-2.5 px-4">My Role</th>
                   <th className="py-2.5 px-4">Entry Date</th>
                   <th className="py-2.5 px-4">Visitor &amp; CNIC</th>
                   <th className="py-2.5 px-4">Company &amp; Subject</th>
@@ -453,48 +541,67 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                {recentHistory.map((r) => (
-                  <tr
-                    key={r.id}
-                    onClick={() => onSelectRequest(r)}
-                    className="hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors cursor-pointer"
-                  >
-                    <td className="py-3 px-4 font-mono text-xs font-medium text-slate-900 dark:text-slate-100 whitespace-nowrap">
-                      {r.request_number}
-                    </td>
-                    <td className="py-3 px-4 font-mono text-xs text-slate-600 dark:text-slate-300 whitespace-nowrap">
-                      {r.entry_date}
-                    </td>
-                    <td className="py-3 px-4">
-                      <div className="font-medium text-slate-900 dark:text-slate-100">{r.visitor_name}</div>
-                      <div className="font-mono text-xs text-slate-500 dark:text-slate-400">{r.cnic_number}</div>
-                    </td>
-                    <td className="py-3 px-4">
-                      <div className="text-slate-800 dark:text-slate-200">{r.visitor_company_name}</div>
-                      <div className="text-xs text-slate-500 dark:text-slate-400 truncate max-w-[200px]">
-                        {r.meeting_subject}
-                      </div>
-                    </td>
-                    <td className="py-3 px-4">
-                      <div className="font-medium text-slate-800 dark:text-slate-200">
-                        {r.visitor_host_name}
-                      </div>
-                      <div className="text-xs text-slate-500 dark:text-slate-400">
-                        {[r.host_department, r.host_phone, r.host_email].filter(Boolean).join(' · ') || r.visiting_area}
-                      </div>
-                    </td>
-                    <td className="py-3 px-4 font-mono text-xs text-slate-600 dark:text-slate-300 whitespace-nowrap">
-                      {r.arrival_date} → {r.departure_date}
-                    </td>
-                    <td className="py-3 px-4">
-                      <StatusIndicator
-                        status={r.status}
-                        rejectedByName={r.rejected_by_name}
-                        rejectedByRole={r.rejected_by_role}
-                      />
-                    </td>
-                  </tr>
-                ))}
+                {recentHistory.map((r) => {
+                  const participation = getUserParticipation(r, user);
+                  return (
+                    <tr
+                      key={r.id}
+                      onClick={() => onSelectRequest(r)}
+                      className="hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors cursor-pointer"
+                    >
+                      <td className="py-3 px-4 whitespace-nowrap">
+                        <div className="font-mono text-xs font-medium text-slate-900 dark:text-slate-100">
+                          {r.request_number}
+                        </div>
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                          Req: {r.requestor_name}
+                        </div>
+                      </td>
+                      <td className="py-3 px-4 whitespace-nowrap">
+                        {participation ? (
+                          <span
+                            className={`inline-flex items-center rounded-md border px-2 py-0.5 text-[11px] font-semibold ${PARTICIPATION_BADGE_STYLES[participation]}`}
+                          >
+                            {participation}
+                          </span>
+                        ) : (
+                          <span className="text-xs text-slate-400 dark:text-slate-500">-</span>
+                        )}
+                      </td>
+                      <td className="py-3 px-4 font-mono text-xs text-slate-600 dark:text-slate-300 whitespace-nowrap">
+                        {r.entry_date}
+                      </td>
+                      <td className="py-3 px-4">
+                        <div className="font-medium text-slate-900 dark:text-slate-100">{r.visitor_name}</div>
+                        <div className="font-mono text-xs text-slate-500 dark:text-slate-400">{r.cnic_number}</div>
+                      </td>
+                      <td className="py-3 px-4">
+                        <div className="text-slate-800 dark:text-slate-200">{r.visitor_company_name}</div>
+                        <div className="text-xs text-slate-500 dark:text-slate-400 truncate max-w-[200px]">
+                          {r.meeting_subject}
+                        </div>
+                      </td>
+                      <td className="py-3 px-4">
+                        <div className="font-medium text-slate-800 dark:text-slate-200">
+                          {r.visitor_host_name}
+                        </div>
+                        <div className="text-xs text-slate-500 dark:text-slate-400">
+                          {[r.host_department, r.host_phone, r.host_email].filter(Boolean).join(' · ') || r.visiting_area}
+                        </div>
+                      </td>
+                      <td className="py-3 px-4 font-mono text-xs text-slate-600 dark:text-slate-300 whitespace-nowrap">
+                        {r.arrival_date} → {r.departure_date}
+                      </td>
+                      <td className="py-3 px-4">
+                        <StatusIndicator
+                          status={r.status}
+                          rejectedByName={r.rejected_by_name}
+                          rejectedByRole={r.rejected_by_role}
+                        />
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>

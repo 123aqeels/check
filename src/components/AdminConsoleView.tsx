@@ -67,7 +67,7 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({ outbox, curr
     email: '',
     department: '',
     phone: '',
-    role_id: 3,
+    role_codes: ['DEPT_REQUESTOR', 'HOST_EMPLOYEE'] as string[],
     can_approve: true,
     password: '',
   });
@@ -103,10 +103,6 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({ outbox, curr
           return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
         });
         setRoles(roleData);
-        if (roleData.length > 0 && !roleData.some((r) => r.id === newUser.role_id)) {
-          const reqRole = roleData.find((r) => r.code === 'DEPT_REQUESTOR') || roleData[0];
-          setNewUser((prev) => ({ ...prev, role_id: reqRole.id }));
-        }
       }
       if (aRes.ok) setAuditLogs((await aRes.json()).logs);
       if (lRes.ok) setLoginHistory((await lRes.json()).history);
@@ -121,10 +117,54 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({ outbox, curr
     void loadAll();
   }, []);
 
-  const selectedRole = roles.find((r) => r.id === newUser.role_id);
-  const isRequesterSelected = selectedRole?.code === 'DEPT_REQUESTOR';
+  const isExclusiveRoleSelected = newUser.role_codes.some((c) =>
+    ['SECURITY_ADMIN', 'SITE_MANAGER', 'SECURITY_OFFICER'].includes(c)
+  );
+  const isRequesterSelected = newUser.role_codes.includes('DEPT_REQUESTOR');
+  const isHostSelected = newUser.role_codes.includes('HOST_EMPLOYEE');
   const isApproverSelected =
-    selectedRole?.code === 'SITE_MANAGER' || selectedRole?.code === 'SECURITY_OFFICER';
+    newUser.role_codes.includes('SITE_MANAGER') || newUser.role_codes.includes('SECURITY_OFFICER');
+
+  const selectedRoleLabel = (() => {
+    if (newUser.role_codes.includes('SECURITY_ADMIN')) return 'Admin';
+    if (newUser.role_codes.includes('SITE_MANAGER')) return 'Site Manager';
+    if (newUser.role_codes.includes('SECURITY_OFFICER')) return 'Security Officer';
+    if (isRequesterSelected && isHostSelected) return 'Requester & Host';
+    if (isHostSelected) return 'Host';
+    return 'Requester';
+  })();
+
+  const toggleStandardRole = (code: 'DEPT_REQUESTOR' | 'HOST_EMPLOYEE') => {
+    setNewUser((prev) => {
+      const standardOnly = prev.role_codes.filter(
+        (c) => c === 'DEPT_REQUESTOR' || c === 'HOST_EMPLOYEE'
+      );
+      const exists = standardOnly.includes(code);
+      let next: string[];
+      if (exists) {
+        next = standardOnly.filter((c) => c !== code);
+        if (next.length === 0) {
+          next = [code];
+        }
+      } else {
+        next = [...standardOnly, code];
+      }
+      const ordered = ['DEPT_REQUESTOR', 'HOST_EMPLOYEE'].filter((c) => next.includes(c));
+      return {
+        ...prev,
+        role_codes: ordered,
+        can_approve: true,
+      };
+    });
+  };
+
+  const selectExclusiveRole = (code: string) => {
+    setNewUser((prev) => ({
+      ...prev,
+      role_codes: [code],
+      can_approve: code !== 'SECURITY_ADMIN',
+    }));
+  };
 
   const handleCreateUser = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -134,9 +174,15 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({ outbox, curr
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        ...newUser,
-        role_code: selectedRole?.code,
-        can_approve: selectedRole?.code === 'SECURITY_ADMIN' ? false : newUser.can_approve,
+        employee_id: newUser.employee_id,
+        username: newUser.username,
+        full_name: newUser.full_name,
+        email: newUser.email,
+        department: newUser.department,
+        phone: newUser.phone,
+        role_codes: newUser.role_codes,
+        can_approve: newUser.role_codes.includes('SECURITY_ADMIN') ? false : newUser.can_approve,
+        password: newUser.password,
       }),
     });
     const data = await res.json();
@@ -145,9 +191,8 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({ outbox, curr
       return;
     }
     setMsg(
-      `Registered ${data.role_name || selectedRole?.name || 'user'} account "@${data.username || newUser.username}" and saved to Excel database.`
+      `Registered ${data.role_name || selectedRoleLabel} account "@${data.username || newUser.username}" and saved to Excel database.`
     );
-    const defaultRole = roles.find((r) => r.code === 'DEPT_REQUESTOR')?.id ?? roles[0]?.id ?? 3;
     setNewUser({
       employee_id: '',
       username: '',
@@ -155,7 +200,7 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({ outbox, curr
       email: '',
       department: '',
       phone: '',
-      role_id: defaultRole,
+      role_codes: ['DEPT_REQUESTOR', 'HOST_EMPLOYEE'],
       can_approve: true,
       password: '',
     });
@@ -231,21 +276,32 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({ outbox, curr
     void loadAll();
   };
 
-  const handleChangeRole = async (u: User, roleId: number) => {
+  const handleChangeRoleSelection = async (u: User, roleCodesValue: string) => {
     setErr(null);
     setMsg(null);
+    const nextCodes = roleCodesValue
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
     const res = await apiFetch(`/api/users/${u.id}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ role_id: roleId }),
+      body: JSON.stringify({ role_codes: nextCodes }),
     });
     if (!res.ok) {
       const data = await res.json();
       setErr(data.error || 'Could not update user role.');
       return;
     }
-    const roleLabel = roles.find((r) => r.id === roleId)?.name || 'updated role';
-    setMsg(`Assigned ${roleLabel} to ${u.username}.`);
+    const labelMap: Record<string, string> = {
+      'DEPT_REQUESTOR,HOST_EMPLOYEE': 'Requester & Host',
+      DEPT_REQUESTOR: 'Requester',
+      HOST_EMPLOYEE: 'Host',
+      SITE_MANAGER: 'Site Manager',
+      SECURITY_OFFICER: 'Security Officer',
+      SECURITY_ADMIN: 'Admin',
+    };
+    setMsg(`Assigned ${labelMap[roleCodesValue] || 'updated role'} to ${u.username}.`);
     void loadAll();
   };
 
@@ -387,35 +443,68 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({ outbox, curr
                   Register New Account (Admin Only)
                 </h2>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  Public sign-up is disabled. Select a role below to issue credentials for Requester, Host, Site Manager, Security Officer, or Admin.
+                  Public sign-up is disabled. Standard accounts can be assigned both Requester and Host roles together, or pick an exclusive Site Manager, Security Officer, or Admin role.
                 </p>
               </div>
             </div>
 
             {/* Role Selector Strip */}
-            <div className="space-y-2">
-              <label className={labelCls}>1. Select Account Role *</label>
-              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2">
+            <div className="space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label className={labelCls}>1. Select Account Role(s) *</label>
+                {!isExclusiveRoleSelected && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setNewUser((prev) => ({
+                        ...prev,
+                        role_codes: ['DEPT_REQUESTOR', 'HOST_EMPLOYEE'],
+                        can_approve: true,
+                      }))
+                    }
+                    className="text-[11px] font-semibold text-amber-700 dark:text-amber-400 hover:underline cursor-pointer"
+                  >
+                    Assign Both Requester &amp; Host
+                  </button>
+                )}
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2">
                 {roles.map((r) => {
-                  const active = newUser.role_id === r.id;
+                  const isStandard = r.code === 'DEPT_REQUESTOR' || r.code === 'HOST_EMPLOYEE';
+                  const active = newUser.role_codes.includes(r.code);
                   return (
                     <button
                       key={r.id}
                       type="button"
-                      onClick={() =>
-                        setNewUser((prev) => ({
-                          ...prev,
-                          role_id: r.id,
-                          can_approve: r.code !== 'SECURITY_ADMIN',
-                        }))
-                      }
+                      onClick={() => {
+                        if (isStandard) {
+                          toggleStandardRole(r.code as 'DEPT_REQUESTOR' | 'HOST_EMPLOYEE');
+                        } else {
+                          selectExclusiveRole(r.code);
+                        }
+                      }}
                       className={`text-left rounded-lg border p-2.5 transition-colors cursor-pointer ${
                         active
                           ? 'border-amber-600 bg-amber-50 dark:bg-amber-950/40 dark:border-amber-500 text-slate-900 dark:text-white'
                           : 'border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 text-slate-700 dark:text-slate-300 hover:border-slate-300 dark:hover:border-slate-700'
                       }`}
                     >
-                      <p className="text-xs font-bold">{r.name}</p>
+                      <div className="flex items-center justify-between gap-2">
+                        <p className="text-xs font-bold">{r.name}</p>
+                        {isStandard ? (
+                          <span
+                            className={`inline-flex items-center justify-center w-4 h-4 rounded border text-[10px] font-bold ${
+                              active
+                                ? 'border-amber-600 bg-amber-600 text-white'
+                                : 'border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-transparent'
+                            }`}
+                          >
+                            ✓
+                          </span>
+                        ) : (
+                          <span className="text-[10px] font-medium text-slate-400">Exclusive</span>
+                        )}
+                      </div>
                       <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 line-clamp-2">
                         {r.description}
                       </p>
@@ -546,15 +635,17 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({ outbox, curr
                     onChange={(e) => setNewUser({ ...newUser, can_approve: e.target.checked })}
                     className="rounded border-slate-300 text-amber-600 focus:ring-amber-500"
                   />
-                  Grant request approval authority immediately for this {selectedRole?.name}
+                  Grant request approval authority immediately for this {selectedRoleLabel}
                 </label>
               ) : (
                 <span className="text-xs text-slate-500">
-                  {selectedRole?.code === 'SECURITY_ADMIN'
+                  {newUser.role_codes.includes('SECURITY_ADMIN')
                     ? 'Admin accounts can register users and view all requests, without request approval actions.'
-                    : selectedRole?.code === 'HOST_EMPLOYEE'
-                      ? 'Hosts can sign in, change their own ID/password, view visitors under their name, and submit requests.'
-                      : 'Requesters can change their password anytime and submit visitor access requests.'}
+                    : isRequesterSelected && isHostSelected
+                      ? 'Dual-role account: user can submit visitor requests as Requester and host/confirm visitors as Host.'
+                      : isHostSelected
+                        ? 'Hosts can sign in, change their own ID/password, view visitors under their name, and submit requests.'
+                        : 'Requesters can change their password anytime and submit visitor access requests.'}
                 </span>
               )}
 
@@ -563,7 +654,7 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({ outbox, curr
                 className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 dark:bg-amber-600 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800 dark:hover:bg-amber-500 cursor-pointer"
               >
                 <UserPlus className="w-3.5 h-3.5" />
-                Register {selectedRole?.name || 'User'} Account
+                Register {selectedRoleLabel} Account
               </button>
             </div>
           </form>
@@ -739,15 +830,16 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({ outbox, curr
                           <select
                             aria-label={`Role for ${u.username}`}
                             disabled={isPrimaryAdmin}
-                            value={u.role_id}
-                            onChange={(e) => handleChangeRole(u, Number(e.target.value))}
+                            value={u.assigned_roles || u.role_code}
+                            onChange={(e) => handleChangeRoleSelection(u, e.target.value)}
                             className="rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2 py-1 text-xs font-medium text-slate-800 dark:text-slate-100 disabled:opacity-60"
                           >
-                            {roles.map((r) => (
-                              <option key={r.id} value={r.id}>
-                                {r.name}
-                              </option>
-                            ))}
+                            <option value="DEPT_REQUESTOR,HOST_EMPLOYEE">Requester &amp; Host</option>
+                            <option value="DEPT_REQUESTOR">Requester Only</option>
+                            <option value="HOST_EMPLOYEE">Host Only</option>
+                            <option value="SITE_MANAGER">Site Manager</option>
+                            <option value="SECURITY_OFFICER">Security Officer</option>
+                            <option value="SECURITY_ADMIN">Admin</option>
                           </select>
                         </td>
                         <td className="py-2.5 px-4">

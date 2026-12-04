@@ -45,6 +45,9 @@ export interface User {
   role_id: number;
   role_code: RoleCode;
   role_name: string;
+  assigned_roles?: string;
+  role_codes?: RoleCode[];
+  role_names?: string[];
   access_level: AccessLevel;
   can_approve?: number;
   permissions: string[];
@@ -193,6 +196,7 @@ export interface AnalyticsData {
     expiredApprovals: number;
     hostRequestedPeople: number;
     hostAssignedRequests: number;
+    requesterSubmittedCount?: number;
   };
   managementMetrics: {
     monthlyTrends: { month: string; total_requests: number; total_visitors: number }[];

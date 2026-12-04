@@ -48,6 +48,29 @@ const VISITOR_TYPES: VisitorType[] = [
   'Other',
 ];
 
+function getUserParticipation(
+  r: VisitorRequest,
+  user: User
+): 'Requester & Host' | 'Requester' | 'Host' | null {
+  const isRequester = r.requestor_user_id === user.id;
+  const isHost =
+    r.visitor_host_user_id === user.id ||
+    (r.visitor_host_name || '').trim().toLowerCase() === user.full_name.trim().toLowerCase();
+  if (isRequester && isHost) return 'Requester & Host';
+  if (isRequester) return 'Requester';
+  if (isHost) return 'Host';
+  return null;
+}
+
+const PARTICIPATION_BADGE_STYLES: Record<'Requester & Host' | 'Requester' | 'Host', string> = {
+  'Requester & Host':
+    'border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-800 dark:bg-amber-950/60 dark:text-amber-300',
+  Requester:
+    'border-sky-300 bg-sky-50 text-sky-900 dark:border-sky-800 dark:bg-sky-950/60 dark:text-sky-300',
+  Host:
+    'border-indigo-300 bg-indigo-50 text-indigo-900 dark:border-indigo-800 dark:bg-indigo-950/60 dark:text-indigo-300',
+};
+
 export const RequestsListView: React.FC<RequestsListViewProps> = ({
   user,
   requests,
@@ -59,6 +82,7 @@ export const RequestsListView: React.FC<RequestsListViewProps> = ({
 }) => {
   const [statusFilter, setStatusFilter] = useState<string>('');
   const [typeFilter, setTypeFilter] = useState<string>('');
+  const [roleFilter, setRoleFilter] = useState<'' | 'requester' | 'host'>('');
   const [page, setPage] = useState(1);
   const [selectedIds, setSelectedIds] = useState<number[]>([]);
   const [remarksInput, setRemarksInput] = useState('');
@@ -110,9 +134,18 @@ export const RequestsListView: React.FC<RequestsListViewProps> = ({
     return requests.filter((r) => {
       if (statusFilter && r.status !== statusFilter) return false;
       if (typeFilter && r.visitor_type !== typeFilter) return false;
+      if (roleFilter === 'requester' && r.requestor_user_id !== user.id) return false;
+      if (
+        roleFilter === 'host' &&
+        r.visitor_host_user_id !== user.id &&
+        (r.visitor_host_name || '').trim().toLowerCase() !== user.full_name.trim().toLowerCase()
+      ) {
+        return false;
+      }
       if (q) {
         const hay = [
           r.request_number,
+          r.requestor_name,
           r.visitor_name,
           r.cnic_number,
           r.vehicle_number,
@@ -126,7 +159,7 @@ export const RequestsListView: React.FC<RequestsListViewProps> = ({
       }
       return true;
     });
-  }, [requests, statusFilter, typeFilter, globalSearch]);
+  }, [requests, statusFilter, typeFilter, roleFilter, globalSearch, user.id, user.full_name]);
 
   const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize));
   const safePage = Math.min(page, totalPages);
@@ -261,12 +294,27 @@ export const RequestsListView: React.FC<RequestsListViewProps> = ({
           ))}
         </select>
 
-        {(statusFilter || typeFilter) && (
+        <select
+          value={roleFilter}
+          onChange={(e) => {
+            setRoleFilter(e.target.value as '' | 'requester' | 'host');
+            setPage(1);
+          }}
+          aria-label="Filter by My Role"
+          className="rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-1.5 text-xs text-slate-800 dark:text-slate-200"
+        >
+          <option value="">My Role: All Records</option>
+          <option value="requester">Where I Was Requester</option>
+          <option value="host">Where I Was Host</option>
+        </select>
+
+        {(statusFilter || typeFilter || roleFilter) && (
           <button
             type="button"
             onClick={() => {
               setStatusFilter('');
               setTypeFilter('');
+              setRoleFilter('');
               setPage(1);
             }}
             className="text-xs font-medium text-amber-700 dark:text-amber-400 hover:underline cursor-pointer"
@@ -329,6 +377,7 @@ export const RequestsListView: React.FC<RequestsListViewProps> = ({
                     </th>
                   )}
                   <th className="py-3 px-4">Request ID</th>
+                  <th className="py-3 px-4">My Role</th>
                   <th className="py-3 px-4">Visitor &amp; CNIC</th>
                   <th className="py-3 px-4">Company &amp; Type</th>
                   <th className="py-3 px-4">Host Details &amp; Area</th>
@@ -339,66 +388,85 @@ export const RequestsListView: React.FC<RequestsListViewProps> = ({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                {pageItems.map((r) => (
-                  <tr
-                    key={r.id}
-                    className="hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors"
-                  >
-                    {canBulkAct && (
+                {pageItems.map((r) => {
+                  const participation = getUserParticipation(r, user);
+                  return (
+                    <tr
+                      key={r.id}
+                      className="hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors"
+                    >
+                      {canBulkAct && (
+                        <td className="py-3 px-4">
+                          <input
+                            type="checkbox"
+                            aria-label={`Select ${r.request_number}`}
+                            checked={selectedIds.includes(r.id)}
+                            onChange={() => toggleSelectOne(r.id)}
+                          />
+                        </td>
+                      )}
+                      <td className="py-3 px-4 whitespace-nowrap">
+                        <div className="font-mono text-xs font-semibold text-slate-900 dark:text-slate-100">
+                          {r.request_number}
+                        </div>
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                          Req: {r.requestor_name}
+                        </div>
+                      </td>
+                      <td className="py-3 px-4 whitespace-nowrap">
+                        {participation ? (
+                          <span
+                            className={`inline-flex items-center rounded-md border px-2 py-0.5 text-[11px] font-semibold ${PARTICIPATION_BADGE_STYLES[participation]}`}
+                          >
+                            {participation}
+                          </span>
+                        ) : (
+                          <span className="text-xs text-slate-400 dark:text-slate-500">-</span>
+                        )}
+                      </td>
                       <td className="py-3 px-4">
-                        <input
-                          type="checkbox"
-                          aria-label={`Select ${r.request_number}`}
-                          checked={selectedIds.includes(r.id)}
-                          onChange={() => toggleSelectOne(r.id)}
+                        <div className="font-medium text-slate-900 dark:text-slate-100">{r.visitor_name}</div>
+                        <div className="font-mono text-xs text-slate-500 dark:text-slate-400">{r.cnic_number}</div>
+                      </td>
+                      <td className="py-3 px-4">
+                        <div className="text-slate-800 dark:text-slate-200">{r.visitor_company_name}</div>
+                        <div className="text-xs text-slate-500 dark:text-slate-400">
+                          {r.visitor_type} {r.visitor_designation && `· ${r.visitor_designation}`}
+                        </div>
+                      </td>
+                      <td className="py-3 px-4">
+                        <div className="font-medium text-slate-800 dark:text-slate-200">{r.visitor_host_name}</div>
+                        <div className="text-xs text-slate-500 dark:text-slate-400">
+                          {[r.host_phone, r.visiting_area].filter(Boolean).join(' · ')}
+                        </div>
+                      </td>
+                      <td className="py-3 px-4 font-mono text-xs text-slate-600 dark:text-slate-300 whitespace-nowrap">
+                        <div>In: {r.arrival_date}</div>
+                        <div className="text-slate-400">Out: {r.departure_date}</div>
+                      </td>
+                      <td className="py-3 px-4 font-mono text-xs text-slate-700 dark:text-slate-300 whitespace-nowrap">
+                        {r.vehicle_number || '-'}
+                      </td>
+                      <td className="py-3 px-4">
+                        <StatusIndicator
+                          status={r.status}
+                          rejectedByName={r.rejected_by_name}
+                          rejectedByRole={r.rejected_by_role}
                         />
                       </td>
-                    )}
-                    <td className="py-3 px-4 font-mono text-xs font-semibold text-slate-900 dark:text-slate-100 whitespace-nowrap">
-                      {r.request_number}
-                    </td>
-                    <td className="py-3 px-4">
-                      <div className="font-medium text-slate-900 dark:text-slate-100">{r.visitor_name}</div>
-                      <div className="font-mono text-xs text-slate-500 dark:text-slate-400">{r.cnic_number}</div>
-                    </td>
-                    <td className="py-3 px-4">
-                      <div className="text-slate-800 dark:text-slate-200">{r.visitor_company_name}</div>
-                      <div className="text-xs text-slate-500 dark:text-slate-400">
-                        {r.visitor_type} {r.visitor_designation && `· ${r.visitor_designation}`}
-                      </div>
-                    </td>
-                    <td className="py-3 px-4">
-                      <div className="font-medium text-slate-800 dark:text-slate-200">{r.visitor_host_name}</div>
-                      <div className="text-xs text-slate-500 dark:text-slate-400">
-                        {[r.host_phone, r.visiting_area].filter(Boolean).join(' · ')}
-                      </div>
-                    </td>
-                    <td className="py-3 px-4 font-mono text-xs text-slate-600 dark:text-slate-300 whitespace-nowrap">
-                      <div>In: {r.arrival_date}</div>
-                      <div className="text-slate-400">Out: {r.departure_date}</div>
-                    </td>
-                    <td className="py-3 px-4 font-mono text-xs text-slate-700 dark:text-slate-300 whitespace-nowrap">
-                      {r.vehicle_number || '-'}
-                    </td>
-                    <td className="py-3 px-4">
-                      <StatusIndicator
-                        status={r.status}
-                        rejectedByName={r.rejected_by_name}
-                        rejectedByRole={r.rejected_by_role}
-                      />
-                    </td>
-                    <td className="py-3 px-4 text-right">
-                      <button
-                        type="button"
-                        onClick={() => onSelectRequest(r)}
-                        className="inline-flex items-center gap-1 rounded-md border border-slate-200 dark:border-slate-700 px-2.5 py-1 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-                      >
-                        <Eye className="w-3.5 h-3.5" />
-                        Details
-                      </button>
-                    </td>
-                  </tr>
-                ))}
+                      <td className="py-3 px-4 text-right">
+                        <button
+                          type="button"
+                          onClick={() => onSelectRequest(r)}
+                          className="inline-flex items-center gap-1 rounded-md border border-slate-200 dark:border-slate-700 px-2.5 py-1 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                        >
+                          <Eye className="w-3.5 h-3.5" />
+                          Details
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
@@ -447,6 +515,17 @@ export const RequestsListView: React.FC<RequestsListViewProps> = ({
                     rejectedByName={activeDetail.rejected_by_name}
                     rejectedByRole={activeDetail.rejected_by_role}
                   />
+                  {(() => {
+                    const participation = getUserParticipation(activeDetail, user);
+                    if (!participation) return null;
+                    return (
+                      <span
+                        className={`inline-flex items-center rounded-md border px-2 py-0.5 text-xs font-semibold ${PARTICIPATION_BADGE_STYLES[participation]}`}
+                      >
+                        Your Role: {participation}
+                      </span>
+                    );
+                  })()}
                 </div>
                 <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
                   Submitted on {activeDetail.entry_date} by {activeDetail.requestor_name} · {activeDetail.department}
@@ -483,8 +562,12 @@ export const RequestsListView: React.FC<RequestsListViewProps> = ({
 
                 <div className="space-y-2 border border-slate-200 dark:border-slate-800 rounded-lg p-4">
                   <h3 className="text-xs font-semibold text-slate-500 dark:text-slate-400">
-                    Host Details &amp; Visiting Zone
+                    Requester, Host &amp; Visiting Zone
                   </h3>
+                  <p className="text-xs text-slate-700 dark:text-slate-300">
+                    <span className="font-semibold text-slate-900 dark:text-white">Requested By:</span>{' '}
+                    {activeDetail.requestor_name} ({activeDetail.department})
+                  </p>
                   <p className="font-semibold text-slate-900 dark:text-white">
                     Host: {activeDetail.visitor_host_name}
                   </p>

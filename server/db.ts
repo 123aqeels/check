@@ -297,6 +297,7 @@ CREATE TABLE IF NOT EXISTS users (
   department TEXT NOT NULL,
   phone TEXT DEFAULT '',
   role_id INTEGER NOT NULL,
+  assigned_roles TEXT DEFAULT '',
   can_approve INTEGER NOT NULL DEFAULT 1,
   password_hash TEXT NOT NULL,
   password_salt TEXT NOT NULL,
@@ -768,9 +769,35 @@ function syncRolesAndPermissions() {
     }
   }
 
+  const userCols = rawDb.prepare('PRAGMA table_info(users)').all() as { name: string }[];
+  if (!userCols.some((c) => c.name === 'assigned_roles')) {
+    rawDb.exec("ALTER TABLE users ADD COLUMN assigned_roles TEXT DEFAULT ''");
+  }
+
   const adminRoleId = roleMap.get('SECURITY_ADMIN');
   if (adminRoleId) {
     rawDb.prepare('UPDATE users SET can_approve = 0 WHERE role_id = ?').run(adminRoleId);
+  }
+
+  // Ensure exclusive roles keep single assigned_roles, while existing standard users (non-Admin/Site Manager/Security Officer)
+  // without explicit multi-role configuration receive both Requester + Host roles at a time.
+  const allUsersForRoleSync = rawDb.prepare(`
+    SELECT u.id, u.assigned_roles, r.code as role_code
+    FROM users u
+    JOIN roles r ON r.id = u.role_id
+  `).all() as { id: number; assigned_roles: string | null; role_code: string }[];
+
+  for (const u of allUsersForRoleSync) {
+    if (['SECURITY_ADMIN', 'SITE_MANAGER', 'SECURITY_OFFICER'].includes(u.role_code)) {
+      if (u.assigned_roles !== u.role_code) {
+        rawDb.prepare('UPDATE users SET assigned_roles = ? WHERE id = ?').run(u.role_code, u.id);
+      }
+    } else {
+      const current = String(u.assigned_roles || '').trim();
+      if (!current) {
+        rawDb.prepare("UPDATE users SET assigned_roles = 'DEPT_REQUESTOR,HOST_EMPLOYEE' WHERE id = ?").run(u.id);
+      }
+    }
   }
 
   rawDb

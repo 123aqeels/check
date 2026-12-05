@@ -67,34 +67,33 @@ export default function App() {
     if (!user) return;
     setLoadingData(true);
     try {
-      const [reqRes, anaRes, notifRes, hostRes] = await Promise.all([
-        apiFetch('/api/requests?limit=200'),
-        apiFetch('/api/analytics'),
-        apiFetch('/api/notifications'),
-        apiFetch('/api/hosts'),
-      ]);
-
+      const reqRes = await apiFetch('/api/requests?limit=200');
       if (reqRes.status === 401) {
         setSessionToken(null);
         setUser(null);
         return;
       }
-
       if (reqRes.ok) {
         const d = await reqRes.json();
         setRequests(d.requests || []);
         cacheRequests(d.requests || []);
       }
+
+      const anaRes = await apiFetch('/api/analytics');
       if (anaRes.ok) {
         const a = await anaRes.json();
         setAnalytics(a);
         cacheAnalytics(a);
       }
+
+      const notifRes = await apiFetch('/api/notifications');
       if (notifRes.ok) {
         const n = await notifRes.json();
         setNotifications(n.notifications || []);
         setOutbox(n.outbox || []);
       }
+
+      const hostRes = await apiFetch('/api/hosts');
       if (hostRes.ok) {
         const h = await hostRes.json();
         setHosts(h.hosts || []);

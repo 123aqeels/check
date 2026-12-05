@@ -7,6 +7,7 @@ import {
   EyeOff,
   LockOpen,
   Mail,
+  RefreshCw,
   Save,
   Shield,
   ShieldAlert,
@@ -87,15 +88,10 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({ outbox, curr
 
   const loadAll = async () => {
     try {
-      const [uRes, rRes, aRes, lRes, cRes, bRes] = await Promise.all([
-        apiFetch('/api/users'),
-        apiFetch('/api/roles'),
-        apiFetch('/api/audit-logs'),
-        apiFetch('/api/login-history'),
-        apiFetch('/api/config'),
-        apiFetch('/api/backup/list'),
-      ]);
+      const uRes = await apiFetch('/api/users');
       if (uRes.ok) setUsers((await uRes.json()).users);
+
+      const rRes = await apiFetch('/api/roles');
       if (rRes.ok) {
         const roleData = ((await rRes.json()).roles as RoleRow[]).slice().sort((a, b) => {
           const ia = ROLE_ORDER.indexOf(a.code);
@@ -104,9 +100,17 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({ outbox, curr
         });
         setRoles(roleData);
       }
+
+      const aRes = await apiFetch('/api/audit-logs');
       if (aRes.ok) setAuditLogs((await aRes.json()).logs);
+
+      const lRes = await apiFetch('/api/login-history');
       if (lRes.ok) setLoginHistory((await lRes.json()).history);
+
+      const cRes = await apiFetch('/api/config');
       if (cRes.ok) setConfigs((await cRes.json()).configs);
+
+      const bRes = await apiFetch('/api/backup/list');
       if (bRes.ok) setBackups((await bRes.json()).backups);
     } catch {
       // ignore offline
@@ -190,6 +194,14 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({ outbox, curr
       setErr(data.error || 'Failed to register account.');
       return;
     }
+    if (data.user) {
+      setUsers((prev) => {
+        const exists = prev.some((item) => item.id === data.user.id);
+        return exists
+          ? prev.map((item) => (item.id === data.user.id ? data.user : item))
+          : [...prev, data.user];
+      });
+    }
     setMsg(
       `Registered ${data.role_name || selectedRoleLabel} account "@${data.username || newUser.username}" and saved to Excel database.`
     );
@@ -232,6 +244,9 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({ outbox, curr
       setErr(data.error || 'Failed to update account details.');
       return;
     }
+    if (data.user) {
+      setUsers((prev) => prev.map((item) => (item.id === data.user.id ? data.user : item)));
+    }
     setMsg(
       `Updated account "@${editingUser.username}"${editingUser.password.trim() ? ' (including new password)' : ''}.`
     );
@@ -247,10 +262,13 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({ outbox, curr
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ is_active: !u.is_active }),
     });
+    const data = await res.json();
     if (!res.ok) {
-      const data = await res.json();
       setErr(data.error || 'Could not update user status.');
       return;
+    }
+    if (data.user) {
+      setUsers((prev) => prev.map((item) => (item.id === data.user.id ? data.user : item)));
     }
     setMsg(`${u.username} login ${u.is_active ? 'disabled' : 'enabled'}.`);
     void loadAll();
@@ -265,10 +283,13 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({ outbox, curr
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ can_approve: nextCanApprove }),
     });
+    const data = await res.json();
     if (!res.ok) {
-      const data = await res.json();
       setErr(data.error || 'Could not update approval authority.');
       return;
+    }
+    if (data.user) {
+      setUsers((prev) => prev.map((item) => (item.id === data.user.id ? data.user : item)));
     }
     setMsg(
       `${u.username} request approval authority ${nextCanApprove ? 'enabled' : 'disabled'}.`
@@ -288,10 +309,13 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({ outbox, curr
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ role_codes: nextCodes }),
     });
+    const data = await res.json();
     if (!res.ok) {
-      const data = await res.json();
       setErr(data.error || 'Could not update user role.');
       return;
+    }
+    if (data.user) {
+      setUsers((prev) => prev.map((item) => (item.id === data.user.id ? data.user : item)));
     }
     const labelMap: Record<string, string> = {
       'DEPT_REQUESTOR,HOST_EMPLOYEE': 'Requester & Host',
@@ -325,6 +349,7 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({ outbox, curr
       if (editingUser?.id === u.id) {
         setEditingUser(null);
       }
+      setUsers((prev) => prev.filter((item) => item.id !== u.id));
       setConfirmDeleteUser(null);
       setMsg(`Deleted account "@${u.username}" (${u.full_name}) from system and Excel database.`);
       void loadAll();
@@ -795,6 +820,19 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({ outbox, curr
 
           {/* Registered Users Table */}
           <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
+            <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
+              <h3 className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                Registered Users ({users.length})
+              </h3>
+              <button
+                type="button"
+                onClick={() => void loadAll()}
+                className="inline-flex items-center gap-1 rounded-md border border-slate-300 dark:border-slate-700 px-2.5 py-1 text-[11px] font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+              >
+                <RefreshCw className="w-3 h-3" />
+                Refresh List
+              </button>
+            </div>
             <div className="overflow-x-auto">
               <table className="w-full text-left border-collapse text-xs">
                 <thead>

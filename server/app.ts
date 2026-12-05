@@ -1,7 +1,13 @@
 import cookieParser from 'cookie-parser';
 import dotenv from 'dotenv';
 import express, { type NextFunction, type Request, type Response } from 'express';
-import { initializeDatabase } from './db.js';
+import {
+  IS_SERVERLESS,
+  exportEncryptedSnapshot,
+  getDbSyncMeta,
+  importEncryptedSnapshot,
+  initializeDatabase,
+} from './db.js';
 import { createApiRouter } from './routes.js';
 
 dotenv.config();
@@ -20,6 +26,11 @@ export async function getApiApp(): Promise<express.Express> {
 
   // Verify same-origin on cookie-authenticated state-changing API requests
   app.use('/api', (req: Request, res: Response, next: NextFunction) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+    if (IS_SERVERLESS) {
+      res.setHeader('X-Hub-Serverless', '1');
+    }
+
     if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) {
       const origin = req.headers.origin;
       const hostHeader = (req.headers['x-forwarded-host'] as string | undefined) || req.headers.host;
@@ -37,7 +48,70 @@ export async function getApiApp(): Promise<express.Express> {
         }
       }
     }
+
+    // Restore client-carried encrypted snapshot when hitting a cold/other serverless container
+    if (
+      IS_SERVERLESS &&
+      req.body &&
+      typeof req.body === 'object' &&
+      !Array.isArray(req.body) &&
+      typeof (req.body as Record<string, unknown>)._syncSnapshot === 'string'
+    ) {
+      const incomingSnapshot = String((req.body as Record<string, unknown>)._syncSnapshot);
+      delete (req.body as Record<string, unknown>)._syncSnapshot;
+      try {
+        importEncryptedSnapshot(incomingSnapshot);
+      } catch {
+        // Ignore invalid or expired snapshot; route continues with current state
+      }
+    }
+
+    const preMeta = getDbSyncMeta();
+    res.setHeader('X-Hub-Db-Rev', String(preMeta.rev));
+    res.setHeader('X-Hub-Db-State', preMeta.stateId);
+
+    const origJson = res.json.bind(res);
+    res.json = ((body: unknown) => {
+      const postMeta = getDbSyncMeta();
+      if (!res.headersSent) {
+        res.setHeader('X-Hub-Db-Rev', String(postMeta.rev));
+        res.setHeader('X-Hub-Db-State', postMeta.stateId);
+      }
+
+      const dbMutated =
+        postMeta.rev !== preMeta.rev || postMeta.stateId !== preMeta.stateId;
+      if (
+        IS_SERVERLESS &&
+        dbMutated &&
+        res.statusCode < 400 &&
+        req.path !== '/sync/restore' &&
+        body &&
+        typeof body === 'object' &&
+        !Array.isArray(body)
+      ) {
+        const snap = exportEncryptedSnapshot();
+        if (snap) {
+          return origJson({ ...(body as Record<string, unknown>), _syncSnapshot: snap });
+        }
+      }
+      return origJson(body);
+    }) as typeof res.json;
+
     next();
+  });
+
+  app.post('/api/sync/restore', (req: Request, res: Response) => {
+    const snapshot = req.body?.snapshot;
+    if (typeof snapshot !== 'string' || !snapshot) {
+      res.status(400).json({ error: 'Encrypted snapshot token is required.' });
+      return;
+    }
+    try {
+      const result = importEncryptedSnapshot(snapshot);
+      res.json({ ok: true, ...result });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Invalid snapshot.' });
+    }
   });
 
   app.use('/api', createApiRouter());

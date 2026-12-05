@@ -1812,6 +1812,25 @@ export function createApiRouter() {
         details: `Admin registered user ${cleanUsername} (${resolvedEmpId}) as ${resolvedRoles.display_role_name} (${resolvedRoles.assigned_roles})`,
         req,
       });
+      const createdRow = db.prepare(`
+        SELECT u.id, u.employee_id, u.username, u.full_name, u.cnic, u.email, u.department, u.phone,
+               u.role_id, u.assigned_roles, r.code as role_code, r.name as role_name, r.access_level, u.can_approve,
+               u.is_active, u.failed_login_attempts, u.locked_until, u.last_login_at, u.last_login_ip, u.created_at
+        FROM users u
+        JOIN roles r ON r.id = u.role_id
+        WHERE u.id = ?
+      `).get(Number(result.lastInsertRowid)) as Record<string, unknown> | undefined;
+
+      const createdUser = createdRow
+        ? {
+            ...createdRow,
+            assigned_roles: resolvedRoles.assigned_roles,
+            role_codes: resolvedRoles.role_codes,
+            role_names: resolvedRoles.role_names,
+            role_name: resolvedRoles.display_role_name,
+          }
+        : undefined;
+
       res.status(201).json({
         id: result.lastInsertRowid,
         username: cleanUsername,
@@ -1819,6 +1838,7 @@ export function createApiRouter() {
         role_name: resolvedRoles.display_role_name,
         assigned_roles: resolvedRoles.assigned_roles,
         role_codes: resolvedRoles.role_codes,
+        user: createdUser,
       });
     } catch (err) {
       res.status(409).json({ error: `Unable to create user: ${(err as Error).message}` });
@@ -1954,7 +1974,31 @@ export function createApiRouter() {
         details: `Updated user account #${id} (${targetUser.username}${nextAssignedRoles ? ` · roles: ${nextAssignedRoles}` : ''})`,
         req,
       });
-      res.json({ ok: true, role_name: nextRoleName });
+      const updatedRow = db.prepare(`
+        SELECT u.id, u.employee_id, u.username, u.full_name, u.cnic, u.email, u.department, u.phone,
+               u.role_id, u.assigned_roles, r.code as role_code, r.name as role_name, r.access_level, u.can_approve,
+               u.is_active, u.failed_login_attempts, u.locked_until, u.last_login_at, u.last_login_ip, u.created_at
+        FROM users u
+        JOIN roles r ON r.id = u.role_id
+        WHERE u.id = ?
+      `).get(id) as Record<string, unknown> | undefined;
+      const updatedUser = updatedRow
+        ? (() => {
+            const resolved = resolveAssignedRoles(
+              String(updatedRow.role_code || ''),
+              String(updatedRow.role_name || ''),
+              updatedRow.assigned_roles ? String(updatedRow.assigned_roles) : ''
+            );
+            return {
+              ...updatedRow,
+              assigned_roles: resolved.assigned_roles,
+              role_codes: resolved.role_codes,
+              role_names: resolved.role_names,
+              role_name: resolved.display_role_name,
+            };
+          })()
+        : undefined;
+      res.json({ ok: true, role_name: updatedUser?.role_name || nextRoleName, user: updatedUser });
     } catch (err) {
       res.status(409).json({ error: `Unable to update user: ${(err as Error).message}` });
     }
@@ -2055,7 +2099,9 @@ export function createApiRouter() {
 
   // ---------------- ADMIN: CONFIG ----------------
   router.get('/config', requireAuth, requirePermission('admin:config'), (_req: AuthedRequest, res: Response) => {
-    const configs = db.prepare('SELECT * FROM system_config ORDER BY key ASC').all();
+    const configs = db
+      .prepare("SELECT * FROM system_config WHERE key NOT IN ('db_revision', 'db_state_id') ORDER BY key ASC")
+      .all();
     res.json({ configs });
   });
 

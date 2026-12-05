@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import zlib from 'node:zlib';
 import type { Database as SqlJsDatabase, SqlValue } from 'sql.js';
 import initSqlJsModule from 'sql.js/dist/sql-wasm-inline.js';
 
@@ -57,8 +58,33 @@ function ensureStorageDirs(): void {
 }
 
 let innerDb: SqlJsDatabase | null = null;
+let sqlJsModuleRef: Awaited<ReturnType<typeof initSqlJsModule>> | null = null;
 let initPromise: Promise<void> | null = null;
 let txDepth = 0;
+let currentDbRev = 0;
+let currentDbStateId = 'seed';
+let seedSyncKey: Buffer | null = null;
+
+function computeSeedSyncKey(): Buffer {
+  if (seedSyncKey) return seedSyncKey;
+  let seedBytes: Buffer;
+  try {
+    seedBytes = fs.existsSync(SEED_EXCEL_DB_PATH)
+      ? fs.readFileSync(SEED_EXCEL_DB_PATH)
+      : Buffer.from('hub-plant-default-seed');
+  } catch {
+    seedBytes = Buffer.from('hub-plant-default-seed');
+  }
+  const h = crypto.createHash('sha256');
+  h.update(process.env.SESSION_SECRET || 'hub-plant-serverless-sync-v1');
+  h.update('|');
+  h.update(seedBytes);
+  seedSyncKey = h.digest();
+  return seedSyncKey;
+}
+
+// Pre-compute before any runtime writes can touch SEED_EXCEL_DB_PATH
+computeSeedSyncKey();
 
 function requireInnerDb(): SqlJsDatabase {
   if (!innerDb) {
@@ -209,6 +235,132 @@ function scheduleExcelFlush(): void {
   }
 }
 
+function syncRevisionFromDb(): void {
+  try {
+    const revRow = rawDb
+      .prepare("SELECT value FROM system_config WHERE key = 'db_revision'")
+      .get() as { value?: string } | undefined;
+    const stateRow = rawDb
+      .prepare("SELECT value FROM system_config WHERE key = 'db_state_id'")
+      .get() as { value?: string } | undefined;
+    const parsedRev = Number(revRow?.value || 0);
+    currentDbRev = Number.isFinite(parsedRev) && parsedRev > 0 ? parsedRev : 0;
+    currentDbStateId = stateRow?.value ? String(stateRow.value) : 'seed';
+  } catch {
+    currentDbRev = 0;
+    currentDbStateId = 'seed';
+  }
+}
+
+function bumpDbRevision(): void {
+  if (isHydratingExcel || !innerDb) return;
+  currentDbRev = Math.max(currentDbRev + 1, Date.now());
+  currentDbStateId = crypto.randomBytes(6).toString('hex');
+  try {
+    rawDb
+      .prepare(
+        "INSERT OR REPLACE INTO system_config (key, value, description, updated_at, updated_by) VALUES ('db_revision', ?, 'Internal monotonic revision counter', datetime('now'), 'system')"
+      )
+      .run(String(currentDbRev));
+    rawDb
+      .prepare(
+        "INSERT OR REPLACE INTO system_config (key, value, description, updated_at, updated_by) VALUES ('db_state_id', ?, 'Internal state tag', datetime('now'), 'system')"
+      )
+      .run(currentDbStateId);
+  } catch {
+    // ignore if system_config is not created yet
+  }
+}
+
+export function getDbSyncMeta(): { rev: number; stateId: string } {
+  return { rev: currentDbRev, stateId: currentDbStateId };
+}
+
+export function exportEncryptedSnapshot(): { rev: number; stateId: string; snapshot: string } | null {
+  if (!innerDb) return null;
+  const rawBytes = innerDb.export();
+  const gz = zlib.gzipSync(Buffer.from(rawBytes));
+  const key = computeSeedSyncKey();
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+  const encrypted = Buffer.concat([cipher.update(gz), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  const token = `v1.${currentDbRev}.${currentDbStateId}.${iv.toString('base64url')}.${tag.toString('base64url')}.${encrypted.toString('base64url')}`;
+  if (token.length > 3_800_000) {
+    return null;
+  }
+  return { rev: currentDbRev, stateId: currentDbStateId, snapshot: token };
+}
+
+export function importEncryptedSnapshot(token: string): {
+  applied: boolean;
+  rev: number;
+  stateId: string;
+} {
+  if (!sqlJsModuleRef) {
+    throw new Error('Database engine not ready.');
+  }
+  const parts = token.split('.');
+  if (parts.length !== 6 || parts[0] !== 'v1') {
+    throw new Error('Invalid snapshot format.');
+  }
+  const [, revStr, stateId, ivB64, tagB64, cipherB64] = parts;
+  const rev = Number(revStr);
+  if (!Number.isFinite(rev) || rev < 0 || !stateId) {
+    throw new Error('Invalid snapshot metadata.');
+  }
+  const iv = Buffer.from(ivB64, 'base64url');
+  const tag = Buffer.from(tagB64, 'base64url');
+  const encrypted = Buffer.from(cipherB64, 'base64url');
+  const key = computeSeedSyncKey();
+
+  const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
+  decipher.setAuthTag(tag);
+  const gz = Buffer.concat([decipher.update(encrypted), decipher.final()]);
+
+  if (rev < currentDbRev) {
+    return { applied: false, rev: currentDbRev, stateId: currentDbStateId };
+  }
+  if (rev === currentDbRev && stateId === currentDbStateId) {
+    return { applied: false, rev: currentDbRev, stateId: currentDbStateId };
+  }
+
+  const rawBytes = zlib.gunzipSync(gz);
+  const nextDb = new sqlJsModuleRef.Database(rawBytes);
+  const prevDb = innerDb;
+  innerDb = nextDb;
+  try {
+    prevDb?.close();
+  } catch {
+    // ignore close error
+  }
+
+  isHydratingExcel = true;
+  try {
+    rawDb.pragma('foreign_keys = ON');
+    rawDb.exec(SQL_SCHEMA);
+    syncRolesAndPermissions();
+    currentDbRev = rev;
+    currentDbStateId = stateId;
+    rawDb
+      .prepare(
+        "INSERT OR REPLACE INTO system_config (key, value, description, updated_at, updated_by) VALUES ('db_revision', ?, 'Internal monotonic revision counter', datetime('now'), 'system')"
+      )
+      .run(String(currentDbRev));
+    rawDb
+      .prepare(
+        "INSERT OR REPLACE INTO system_config (key, value, description, updated_at, updated_by) VALUES ('db_state_id', ?, 'Internal state tag', datetime('now'), 'system')"
+      )
+      .run(currentDbStateId);
+    ensureStorageDirs();
+    writeDatabaseToExcel(rawDb, EXCEL_DB_PATH, MEDIA_DIR);
+  } finally {
+    isHydratingExcel = false;
+  }
+
+  return { applied: true, rev: currentDbRev, stateId: currentDbStateId };
+}
+
 const MUTATION_RE = /\b(?:INSERT|UPDATE|DELETE|REPLACE)\b/i;
 
 export const db: SqliteDatabaseLike = {
@@ -227,6 +379,7 @@ export const db: SqliteDatabaseLike = {
       const origRun = stmt.run;
       stmt.run = (...args: unknown[]) => {
         const result = origRun(...args);
+        bumpDbRevision();
         scheduleExcelFlush();
         return result;
       };
@@ -569,6 +722,7 @@ export async function initializeDatabase(): Promise<void> {
       (initSqlJsModule as unknown as { default?: typeof initSqlJsModule }).default ||
       initSqlJsModule;
     const SQL = await initSqlJs();
+    sqlJsModuleRef = SQL;
     innerDb = new SQL.Database();
     rawDb.pragma('foreign_keys = ON');
 
@@ -602,6 +756,7 @@ export async function initializeDatabase(): Promise<void> {
         } else {
           syncRolesAndPermissions();
         }
+        syncRevisionFromDb();
         writeDatabaseToExcel(rawDb, EXCEL_DB_PATH, MEDIA_DIR);
         if (!IS_SERVERLESS && fs.existsSync(LEGACY_EXCEL_DB_PATH)) {
           try {
@@ -612,6 +767,7 @@ export async function initializeDatabase(): Promise<void> {
         }
       } else {
         seedDatabaseIfEmpty();
+        syncRevisionFromDb();
         writeDatabaseToExcel(rawDb, EXCEL_DB_PATH, MEDIA_DIR);
       }
       dbInitialized = true;

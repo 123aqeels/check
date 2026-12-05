@@ -31,14 +31,12 @@ export const ExcelDatabasePanel: React.FC = () => {
     async (targetSheet: string, silent = false) => {
       if (!silent) setLoading(true);
       try {
-        const [infoRes, sheetRes] = await Promise.all([
-          apiFetch('/api/excel/info'),
-          apiFetch(`/api/excel/sheets/${encodeURIComponent(targetSheet)}`),
-        ]);
+        const infoRes = await apiFetch('/api/excel/info');
         if (infoRes.ok) {
           const infoJson = await infoRes.json();
           setWorkbook(infoJson.workbook);
         }
+        const sheetRes = await apiFetch(`/api/excel/sheets/${encodeURIComponent(targetSheet)}`);
         if (sheetRes.ok) {
           const sheetJson = await sheetRes.json();
           setSheetData(sheetJson);

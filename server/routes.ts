@@ -1658,7 +1658,7 @@ export function createApiRouter() {
              u.is_active, u.failed_login_attempts, u.locked_until, u.last_login_at, u.last_login_ip, u.created_at
       FROM users u
       JOIN roles r ON r.id = u.role_id
-      ORDER BY u.id ASC
+      ORDER BY CASE WHEN lower(u.username) = 'admin' THEN 0 ELSE 1 END, u.id DESC
     `).all() as Array<Record<string, unknown>>;
 
     const users = rawUsers.map((u) => {

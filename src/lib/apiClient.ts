@@ -71,14 +71,27 @@ function extractApiPath(input: RequestInfo | URL): string | null {
 }
 
 function isServerStale(res: Response, local: ServerlessSyncSnapshot): boolean {
-  if (res.headers.get('X-Hub-Serverless') !== '1') return false;
+  const isServerlessHdr = res.headers.get('X-Hub-Serverless');
   const revHeader = res.headers.get('X-Hub-Db-Rev');
-  if (revHeader === null) return false;
-  const serverRev = Number(revHeader);
-  const serverState = res.headers.get('X-Hub-Db-State') || '';
-  if (!Number.isFinite(serverRev)) return false;
-  if (serverRev < local.rev) return true;
-  if (serverRev === local.rev && serverState !== local.stateId) return true;
+  if (isServerlessHdr === '1') {
+    if (revHeader === null) return true;
+    const serverRev = Number(revHeader);
+    const serverState = res.headers.get('X-Hub-Db-State') || '';
+    if (!Number.isFinite(serverRev)) return true;
+    if (serverRev < local.rev) return true;
+    if (serverRev === local.rev && serverState !== local.stateId) return true;
+    return false;
+  }
+  // If we already hold a serverless snapshot from an earlier mutation/login, handle 401 or stripped headers gracefully
+  if (res.status === 401) return true;
+  if (revHeader !== null) {
+    const serverRev = Number(revHeader);
+    const serverState = res.headers.get('X-Hub-Db-State') || '';
+    if (Number.isFinite(serverRev)) {
+      if (serverRev < local.rev) return true;
+      if (serverRev === local.rev && serverState !== local.stateId) return true;
+    }
+  }
   return false;
 }
 
@@ -122,23 +135,10 @@ export async function apiFetch(input: RequestInfo | URL, init?: RequestInit): Pr
     }
   }
 
-  let response = await window.fetch(input, {
-    ...init,
-    headers,
-    body: bodyToSend,
-    credentials: init?.credentials ?? 'include',
-  });
-
-  // If a GET/HEAD request landed on a cold/stale serverless instance, atomically restore & execute in one container invocation
   const isReadMethod = method === 'GET' || method === 'HEAD';
   const apiPath = extractApiPath(input);
-  if (
-    isReadMethod &&
-    syncSnap?.snapshot &&
-    apiPath &&
-    !apiPath.startsWith('/api/sync/') &&
-    isServerStale(response, syncSnap)
-  ) {
+  const executeViaSyncProxy = async (snapToken: string): Promise<Response | null> => {
+    if (!apiPath) return null;
     const proxyHeaders = new Headers();
     const authHeader = headers.get('Authorization');
     if (authHeader) proxyHeaders.set('Authorization', authHeader);
@@ -148,17 +148,66 @@ export async function apiFetch(input: RequestInfo | URL, init?: RequestInit): Pr
       method: 'POST',
       headers: proxyHeaders,
       body: JSON.stringify({
-        snapshot: syncSnap.snapshot,
+        snapshot: snapToken,
         method,
         path: apiPath,
       }),
+      cache: 'no-store',
       credentials: init?.credentials ?? 'include',
     });
 
     if (proxyRes.headers.get('X-Hub-Sync-Invalid') === '1') {
       clearSyncSnapshot();
+      return null;
+    }
+    return proxyRes;
+  };
+
+  // Critical user/host/session/excel reads go directly through atomic /api/sync/proxy when holding a serverless snapshot
+  const shouldPreProxy =
+    isReadMethod &&
+    Boolean(syncSnap?.snapshot) &&
+    Boolean(apiPath) &&
+    !apiPath!.startsWith('/api/sync/') &&
+    (apiPath!.startsWith('/api/users') ||
+      apiPath!.startsWith('/api/hosts') ||
+      apiPath!.startsWith('/api/auth/me') ||
+      apiPath!.startsWith('/api/excel/'));
+
+  let response: Response;
+  if (shouldPreProxy && syncSnap?.snapshot) {
+    const proxied = await executeViaSyncProxy(syncSnap.snapshot);
+    if (proxied) {
+      response = proxied;
     } else {
-      response = proxyRes;
+      response = await window.fetch(input, {
+        ...init,
+        headers,
+        body: bodyToSend,
+        cache: init?.cache ?? 'no-store',
+        credentials: init?.credentials ?? 'include',
+      });
+    }
+  } else {
+    response = await window.fetch(input, {
+      ...init,
+      headers,
+      body: bodyToSend,
+      cache: init?.cache ?? 'no-store',
+      credentials: init?.credentials ?? 'include',
+    });
+
+    if (
+      isReadMethod &&
+      syncSnap?.snapshot &&
+      apiPath &&
+      !apiPath.startsWith('/api/sync/') &&
+      isServerStale(response, syncSnap)
+    ) {
+      const proxied = await executeViaSyncProxy(syncSnap.snapshot);
+      if (proxied) {
+        response = proxied;
+      }
     }
   }
 

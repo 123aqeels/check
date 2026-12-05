@@ -156,7 +156,12 @@ export async function getApiApp(): Promise<express.Express> {
     req.method = rawMethod;
     req.url = `${strippedPathname}${parsed.search}`;
     req.originalUrl = `${parsed.pathname}${parsed.search}`;
-    req.body = {};
+    Object.defineProperty(req, 'body', {
+      value: {},
+      writable: true,
+      configurable: true,
+      enumerable: true,
+    });
 
     const nextQuery: Record<string, string | string[]> = {};
     for (const key of new Set(parsed.searchParams.keys())) {

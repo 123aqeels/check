@@ -89,6 +89,15 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({ outbox, curr
   const [refreshingList, setRefreshingList] = useState(false);
   const [recentUserId, setRecentUserId] = useState<number | null>(null);
 
+  const sortUsersNewestFirst = (list: User[]): User[] => {
+    return list.slice().sort((a, b) => {
+      const aAdmin = a.username.toLowerCase() === 'admin' ? 0 : 1;
+      const bAdmin = b.username.toLowerCase() === 'admin' ? 0 : 1;
+      if (aAdmin !== bAdmin) return aAdmin - bAdmin;
+      return Number(b.id) - Number(a.id);
+    });
+  };
+
   const loadAll = async (ensureUser?: User) => {
     setRefreshingList(true);
     try {
@@ -96,13 +105,15 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({ outbox, curr
       if (uRes.ok) {
         const fetched = ((await uRes.json()).users || []) as User[];
         if (ensureUser && !fetched.some((item) => item.id === ensureUser.id)) {
-          setUsers([...fetched, ensureUser]);
+          setUsers(sortUsersNewestFirst([ensureUser, ...fetched]));
         } else {
-          setUsers(fetched);
+          setUsers(sortUsersNewestFirst(fetched));
         }
       } else if (ensureUser) {
         setUsers((prev) =>
-          prev.some((item) => item.id === ensureUser.id) ? prev : [...prev, ensureUser]
+          prev.some((item) => item.id === ensureUser.id)
+            ? sortUsersNewestFirst(prev)
+            : sortUsersNewestFirst([ensureUser, ...prev])
         );
       }
 
@@ -218,9 +229,10 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({ outbox, curr
       if (createdUser) {
         setUsers((prev) => {
           const exists = prev.some((item) => item.id === createdUser.id);
-          return exists
+          const next = exists
             ? prev.map((item) => (item.id === createdUser.id ? createdUser : item))
-            : [...prev, createdUser];
+            : [createdUser, ...prev];
+          return sortUsersNewestFirst(next);
         });
         setRecentUserId(createdUser.id);
       }

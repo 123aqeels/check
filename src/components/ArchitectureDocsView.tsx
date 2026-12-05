@@ -166,7 +166,7 @@ export const ArchitectureDocsView: React.FC = () => {
                 <li><strong>Password Encryption:</strong> Per-user 16-byte random salt + <code>crypto.scryptSync</code> (64-byte key) verified with constant-time <code>timingSafeEqual</code>.</li>
                 <li><strong>Session Management:</strong> 256-bit random session tokens signed with HMAC-SHA256, stored as SHA-256 hashes in <code>user_sessions</code>, delivered in <code>HttpOnly; SameSite=Lax</code> cookies with revocation support.</li>
                 <li><strong>Account Lockout:</strong> Automatic 15-minute lockout after 5 consecutive failed logins; Security Admin can unlock immediately.</li>
-                <li><strong>RBAC &amp; Audit Trail:</strong> Granular permission matrix across 5 roles (Admin, Security Officer, Dept Requestor, Host Employee, Read-Only Management). Every state change, login, and denial is logged with IP and User-Agent.</li>
+                <li><strong>RBAC &amp; Audit Trail:</strong> Granular permission matrix across 5 roles (Admin, White Hall Security, CMC Security, Requester, Host). Every state change, login, and denial is logged with IP and User-Agent.</li>
                 <li><strong>Input &amp; File Validation:</strong> Strict CNIC <code>XXXXX-XXXXXXX-X</code> format checks, CNIC expiry verification, duplicate visitor/vehicle detection, and 2MB JPG/PNG/PDF upload limits.</li>
               </ul>
             </>

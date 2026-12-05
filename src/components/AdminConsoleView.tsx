@@ -159,8 +159,8 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({ outbox, curr
 
   const selectedRoleLabel = (() => {
     if (newUser.role_codes.includes('SECURITY_ADMIN')) return 'Admin';
-    if (newUser.role_codes.includes('SITE_MANAGER')) return 'Site Manager';
-    if (newUser.role_codes.includes('SECURITY_OFFICER')) return 'Security Officer';
+    if (newUser.role_codes.includes('SITE_MANAGER')) return 'CMC Security';
+    if (newUser.role_codes.includes('SECURITY_OFFICER')) return 'White Hall Security';
     if (isRequesterSelected && isHostSelected) return 'Requester & Host';
     if (isHostSelected) return 'Host';
     return 'Requester';
@@ -360,8 +360,8 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({ outbox, curr
       'DEPT_REQUESTOR,HOST_EMPLOYEE': 'Requester & Host',
       DEPT_REQUESTOR: 'Requester',
       HOST_EMPLOYEE: 'Host',
-      SITE_MANAGER: 'Site Manager',
-      SECURITY_OFFICER: 'Security Officer',
+      SITE_MANAGER: 'CMC Security',
+      SECURITY_OFFICER: 'White Hall Security',
       SECURITY_ADMIN: 'Admin',
     };
     setMsg(`Assigned ${labelMap[roleCodesValue] || 'updated role'} to ${u.username}.`);
@@ -507,7 +507,7 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({ outbox, curr
                   Register New Account (Admin Only)
                 </h2>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  Public sign-up is disabled. Standard accounts can be assigned both Requester and Host roles together, or pick an exclusive Site Manager, Security Officer, or Admin role.
+                  Public sign-up is disabled. Standard accounts can be assigned both Requester and Host roles together, or pick an exclusive CMC Security, White Hall Security, or Admin role.
                 </p>
               </div>
             </div>
@@ -927,8 +927,8 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({ outbox, curr
                             <option value="DEPT_REQUESTOR,HOST_EMPLOYEE">Requester &amp; Host</option>
                             <option value="DEPT_REQUESTOR">Requester Only</option>
                             <option value="HOST_EMPLOYEE">Host Only</option>
-                            <option value="SITE_MANAGER">Site Manager</option>
-                            <option value="SECURITY_OFFICER">Security Officer</option>
+                            <option value="SITE_MANAGER">CMC Security</option>
+                            <option value="SECURITY_OFFICER">White Hall Security</option>
                             <option value="SECURITY_ADMIN">Admin</option>
                           </select>
                         </td>

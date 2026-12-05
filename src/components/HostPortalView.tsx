@@ -89,7 +89,7 @@ export const HostPortalView: React.FC<HostPortalViewProps> = ({
         </div>
         <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
           <div className="flex items-center justify-between text-xs font-medium text-slate-500 dark:text-slate-400">
-            <span>Security Officer Approved</span>
+            <span>White Hall Security Approved</span>
             <CheckCircle2 className="w-4 h-4 text-emerald-600" />
           </div>
           <p className="mt-2 font-mono text-2xl font-bold text-emerald-700 dark:text-emerald-400 tabular-nums">

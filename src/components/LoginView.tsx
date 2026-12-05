@@ -153,7 +153,7 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess, theme, onT
             Plant Access Security &amp; Visitor Notification System
           </h1>
           <p className="mt-4 text-sm lg:text-base text-slate-200 leading-relaxed">
-            Centralized gate access control, CNIC verification, two-stage Site Manager &amp; Security Officer
+            Centralized gate access control, CNIC verification, two-stage CMC Security &amp; White Hall Security
             approval, host confirmation, and live Excel-backed plant security ledger.
           </p>
 
@@ -388,7 +388,7 @@ export const LoginView: React.FC<LoginViewProps> = ({ onLoginSuccess, theme, onT
               </form>
 
               <div className="border-t border-slate-200 dark:border-slate-800 pt-4 text-center text-xs text-slate-600 dark:text-slate-400">
-                Accounts for Requester, Host, Site Manager, Security Officer, and Admin are created exclusively by the Administrator inside the Admin Portal.
+                Accounts for Requester, Host, CMC Security, White Hall Security, and Admin are created exclusively by the Administrator inside the Admin Portal.
               </div>
             </>
           )}

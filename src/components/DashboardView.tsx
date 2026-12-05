@@ -117,21 +117,21 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           tone: 'text-amber-700 dark:text-amber-400',
         },
         {
-          label: 'Awaiting Site Manager',
+          label: 'Awaiting CMC Security',
           value: sec.pendingSiteManager,
           sub: 'Submitted / Under Review',
           Icon: Clock,
           tone: 'text-slate-900 dark:text-white',
         },
         {
-          label: 'Site Manager Approved',
+          label: 'CMC Security Approved',
           value: sec.siteManagerApproved,
-          sub: 'Awaiting Security Officer',
+          sub: 'Awaiting White Hall Security',
           Icon: UserCheck,
           tone: 'text-indigo-700 dark:text-indigo-400',
         },
         {
-          label: 'Security Officer Approved',
+          label: 'White Hall Security Approved',
           value: sec.secOfficerApproved,
           sub: 'Cleared for plant entry',
           Icon: ShieldCheck,
@@ -164,21 +164,21 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           tone: 'text-slate-900 dark:text-white',
         },
         {
-          label: 'Awaiting Site Manager',
+          label: 'Awaiting CMC Security',
           value: sec.pendingSiteManager,
           sub: 'Submitted stage',
           Icon: Clock,
           tone: 'text-sky-700 dark:text-sky-400',
         },
         {
-          label: 'Site Manager Approved',
+          label: 'CMC Security Approved',
           value: sec.siteManagerApproved,
-          sub: 'Awaiting Security Officer',
+          sub: 'Awaiting White Hall Security',
           Icon: UserCheck,
           tone: 'text-indigo-700 dark:text-indigo-400',
         },
         {
-          label: 'Security Officer Approved',
+          label: 'White Hall Security Approved',
           value: sec.secOfficerApproved,
           sub: 'Cleared for plant entry',
           Icon: ShieldCheck,
@@ -204,21 +204,21 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           tone: 'text-slate-900 dark:text-white',
         },
         {
-          label: 'Submitted (Pending SM)',
+          label: 'Submitted (Pending CMC)',
           value: sec.pendingSiteManager,
-          sub: 'Awaiting Site Manager review',
+          sub: 'Awaiting CMC Security review',
           Icon: Clock,
           tone: 'text-sky-700 dark:text-sky-400',
         },
         {
-          label: 'Site Manager Approved',
+          label: 'CMC Security Approved',
           value: sec.siteManagerApproved,
-          sub: 'Awaiting Security Officer',
+          sub: 'Awaiting White Hall Security',
           Icon: UserCheck,
           tone: 'text-indigo-700 dark:text-indigo-400',
         },
         {
-          label: 'Security Officer Approved',
+          label: 'White Hall Security Approved',
           value: sec.secOfficerApproved,
           sub: 'Final pass approved',
           Icon: ShieldCheck,
@@ -250,21 +250,21 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         tone: 'text-slate-900 dark:text-white',
       },
       {
-        label: 'Awaiting Site Manager',
+        label: 'Awaiting CMC Security',
         value: sec.pendingSiteManager,
         sub: 'Submitted / Under Review',
         Icon: Clock,
         tone: 'text-sky-700 dark:text-sky-400',
       },
       {
-        label: 'Site Manager Approved',
+        label: 'CMC Security Approved',
         value: sec.siteManagerApproved,
-        sub: 'Ready for Security Officer',
+        sub: 'Ready for White Hall Security',
         Icon: UserCheck,
         tone: 'text-indigo-700 dark:text-indigo-400',
       },
       {
-        label: 'Security Officer Approved',
+        label: 'White Hall Security Approved',
         value: sec.secOfficerApproved,
         sub: 'Final access granted',
         Icon: ShieldCheck,
@@ -306,9 +306,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 : role === 'HOST_EMPLOYEE'
                   ? 'Host Employee Overview'
                   : role === 'SITE_MANAGER'
-                    ? 'Site Manager Approval & Request Dashboard'
+                    ? 'CMC Security Approval & Request Dashboard'
                     : role === 'SECURITY_OFFICER'
-                      ? 'Security Officer Operations Dashboard'
+                      ? 'White Hall Security Operations Dashboard'
                       : 'Plant Security Admin Overview (View-Only)'}
           </h1>
           <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
@@ -341,16 +341,16 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         ))}
       </section>
 
-      {/* Site Manager: Pending First-Stage Approvals */}
+      {/* CMC Security: Pending First-Stage Approvals */}
       {role === 'SITE_MANAGER' && (
         <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
           <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-4">
             <div>
               <h2 className="text-base font-semibold text-slate-900 dark:text-white">
-                Pending Requests (Awaiting Site Manager Approval)
+                Pending Requests (Awaiting CMC Security Approval)
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                Click any request to inspect and grant Site Manager approval before Security Officer review
+                Click any request to inspect and grant CMC Security approval before White Hall Security review
               </p>
             </div>
             <button
@@ -364,7 +364,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           </div>
           {pendingForSiteManager.length === 0 ? (
             <div className="p-8 text-center text-sm text-slate-500 dark:text-slate-400">
-              No requests currently awaiting Site Manager approval.
+              No requests currently awaiting CMC Security approval.
             </div>
           ) : (
             <div className="overflow-x-auto">
@@ -420,16 +420,16 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         </section>
       )}
 
-      {/* Security Officer: Ready for Final Security Approval */}
+      {/* White Hall Security: Ready for Final Security Approval */}
       {role === 'SECURITY_OFFICER' && (
         <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
           <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-4">
             <div>
               <h2 className="text-base font-semibold text-slate-900 dark:text-white">
-                Ready for Security Officer Final Approval ({readyForSecOfficer.length})
+                Ready for White Hall Security Final Approval ({readyForSecOfficer.length})
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                Only requests already approved by a Site Manager can be approved by Security Officer
+                Only requests already approved by CMC Security can be approved by White Hall Security
               </p>
             </div>
             <button
@@ -443,7 +443,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           </div>
           {readyForSecOfficer.length === 0 ? (
             <div className="p-8 text-center text-sm text-slate-500 dark:text-slate-400">
-              No requests currently awaiting Security Officer approval (waiting on Site Manager approvals).
+              No requests currently awaiting White Hall Security approval (waiting on CMC Security approvals).
             </div>
           ) : (
             <div className="overflow-x-auto">
@@ -453,7 +453,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                     <th className="py-2.5 px-4">Request ID</th>
                     <th className="py-2.5 px-4">Visitor &amp; CNIC</th>
                     <th className="py-2.5 px-4">Host &amp; Area</th>
-                    <th className="py-2.5 px-4">Site Manager Sign-off</th>
+                    <th className="py-2.5 px-4">CMC Security Sign-off</th>
                     <th className="py-2.5 px-4">Status</th>
                   </tr>
                 </thead>
@@ -476,7 +476,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                         <div className="text-xs text-slate-500">{r.visiting_area}</div>
                       </td>
                       <td className="py-3 px-4 text-xs text-slate-600 dark:text-slate-300">
-                        {r.site_manager_approved_by_name || 'Site Manager'}
+                        {r.site_manager_approved_by_name || 'CMC Security'}
                       </td>
                       <td className="py-3 px-4">
                         <StatusIndicator
@@ -508,7 +508,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                     : 'All Past & Current Visitor Requests'}
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              Workflow trail: Submitted → Site Manager Approved → Security Officer Approved (or Rejected)
+              Workflow trail: Submitted → CMC Security Approved → White Hall Security Approved (or Rejected)
             </p>
           </div>
           <button

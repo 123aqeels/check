@@ -820,7 +820,7 @@ export function createApiRouter() {
     res.json({ request: updated });
   });
 
-  // Workflow status transitions (Site Manager -> Security Officer sequential approval)
+  // Workflow status transitions (CMC Security -> White Hall Security sequential approval)
   router.post('/requests/:id/status', requireAuth, (req: AuthedRequest, res: Response) => {
     const id = Number(req.params.id);
     const { status, security_remarks, host_remarks } = req.body || {};
@@ -871,32 +871,32 @@ export function createApiRouter() {
 
     if (status === 'Site Manager Approved') {
       if (!isSiteManager) {
-        res.status(403).json({ error: 'Only a Site Manager can grant Site Manager approval.' });
+        res.status(403).json({ error: 'Only CMC Security can grant CMC Security approval.' });
         return;
       }
       if (!['Submitted', 'Under Review'].includes(String(row.status))) {
-        res.status(400).json({ error: `Cannot grant Site Manager approval from status "${row.status}".` });
+        res.status(400).json({ error: `Cannot grant CMC Security approval from status "${row.status}".` });
         return;
       }
     } else if (status === 'Security Officer Approved' || status === 'Approved') {
       if (!isSecurityOfficer) {
-        res.status(403).json({ error: 'Only a Security Officer can grant final Security Officer approval.' });
+        res.status(403).json({ error: 'Only White Hall Security can grant final White Hall Security approval.' });
         return;
       }
       if (row.status !== 'Site Manager Approved') {
         res.status(403).json({
-          error: 'Site Manager approval is required before Security Officer can approve this request.',
+          error: 'CMC Security approval is required before White Hall Security can approve this request.',
         });
         return;
       }
     } else if (status === 'Rejected') {
       if (!isSiteManager) {
-        res.status(403).json({ error: 'Only Site Manager can reject requests.' });
+        res.status(403).json({ error: 'Only CMC Security can reject requests.' });
         return;
       }
     } else if (status === 'Under Review') {
       if (!isSiteManager && !isSecurityOfficer) {
-        res.status(403).json({ error: 'Only Site Manager or Security Officer can mark requests under review.' });
+        res.status(403).json({ error: 'Only CMC Security or White Hall Security can mark requests under review.' });
         return;
       }
     } else if (status === 'Submitted' || status === 'Draft') {
@@ -927,7 +927,7 @@ export function createApiRouter() {
         ? generatePassCode()
         : (row.pass_code as string | null);
 
-    const roleLabel = isSiteManager ? 'Site Manager' : 'Security Officer';
+    const roleLabel = isSiteManager ? 'CMC Security' : 'White Hall Security';
 
     db.prepare(`
       UPDATE requests SET
@@ -983,7 +983,7 @@ export function createApiRouter() {
         hostName: String(row.visitor_host_name),
         requestorUserId: row.requestor_user_id ? Number(row.requestor_user_id) : null,
         eventType: 'SITE_MANAGER_APPROVED',
-        extraMessage: `Approved by ${user.full_name} (Site Manager).`,
+        extraMessage: `Approved by ${user.full_name} (CMC Security).`,
       });
     } else if (effectiveStatus === 'Security Officer Approved') {
       dispatchLifecycleNotifications({
@@ -1041,7 +1041,7 @@ export function createApiRouter() {
     res.json({ request: updated });
   });
 
-  // Bulk actions (only Site Manager or Security Officer with active can_approve)
+  // Bulk actions (only CMC Security or White Hall Security with active can_approve)
   router.post('/requests/bulk-action', requireAuth, (req: AuthedRequest, res: Response) => {
     const user = req.user!;
     if (user.role_code === 'SECURITY_ADMIN') {
@@ -1069,7 +1069,7 @@ export function createApiRouter() {
       return;
     }
     if (String(action) === 'reject' && !isSiteManager) {
-      res.status(403).json({ error: 'Only Site Manager can reject requests.' });
+      res.status(403).json({ error: 'Only CMC Security can reject requests.' });
       return;
     }
 
@@ -1079,7 +1079,7 @@ export function createApiRouter() {
         : isSiteManager
           ? 'Site Manager Approved'
           : 'Security Officer Approved';
-    const roleLabel = isSiteManager ? 'Site Manager' : 'Security Officer';
+    const roleLabel = isSiteManager ? 'CMC Security' : 'White Hall Security';
 
     let processed = 0;
     const tx = db.transaction(() => {
@@ -1165,7 +1165,7 @@ export function createApiRouter() {
     }
 
     if (!['Security Officer Approved', 'Approved', 'Visitor Arrived', 'Checked In'].includes(String(requestRow.status))) {
-      res.status(403).json({ error: 'Gate check-in requires final Security Officer approval first.' });
+      res.status(403).json({ error: 'Gate check-in requires final White Hall Security approval first.' });
       return;
     }
 

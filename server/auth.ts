@@ -64,8 +64,8 @@ export interface AuthenticatedUser {
 const EXCLUSIVE_ROLE_CODES = new Set(['SECURITY_ADMIN', 'SITE_MANAGER', 'SECURITY_OFFICER']);
 const ROLE_LABEL_MAP: Record<string, string> = {
   SECURITY_ADMIN: 'Admin',
-  SITE_MANAGER: 'Site Manager',
-  SECURITY_OFFICER: 'Security Officer',
+  SITE_MANAGER: 'CMC Security',
+  SECURITY_OFFICER: 'White Hall Security',
   DEPT_REQUESTOR: 'Requester',
   HOST_EMPLOYEE: 'Host',
 };

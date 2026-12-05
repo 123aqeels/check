@@ -838,10 +838,10 @@ export function getExcelDownloadBuffer(): Buffer {
 function syncRolesAndPermissions() {
   const rolesCatalog: [string, string, string, string][] = [
     ['SECURITY_ADMIN', 'Admin', 'Admin', 'Create user accounts, manage approver authority, view all requests (no approval actions), and maintain Excel database.'],
-    ['SECURITY_OFFICER', 'Security Officer', 'Security Officer', 'View all requests, approve requests only after Site Manager approval, and manage gate check-in/check-out.'],
+    ['SECURITY_OFFICER', 'White Hall Security', 'Security Officer', 'View all requests, approve requests only after CMC Security approval, and manage gate check-in/check-out.'],
     ['DEPT_REQUESTOR', 'Requester', 'User', 'Submit visitor access requests, track approval status and host details, and review request history.'],
     ['HOST_EMPLOYEE', 'Host', 'User', 'View visitors requested under own name, confirm arrivals/departures, and submit visitor requests.'],
-    ['SITE_MANAGER', 'Site Manager', 'Site Manager', 'View all past and pending requests, submit requests, and grant first-stage Site Manager approval.'],
+    ['SITE_MANAGER', 'CMC Security', 'Site Manager', 'View all past and pending requests, submit requests, and grant first-stage CMC Security approval.'],
   ];
 
   for (const [code, name, accessLevel, description] of rolesCatalog) {
@@ -867,8 +867,8 @@ function syncRolesAndPermissions() {
     ['requests:view_all', 'Requests', 'View all plant visitor requests'],
     ['requests:view_own', 'Requests', 'View own submitted requests'],
     ['requests:approve', 'Workflow', 'Review, approve, or reject visitor requests'],
-    ['requests:approve_site_manager', 'Workflow', 'Site Manager first-stage approval/rejection of visitor requests'],
-    ['requests:approve_security_officer', 'Workflow', 'Security Officer final approval after Site Manager approval'],
+    ['requests:approve_site_manager', 'Workflow', 'CMC Security first-stage approval/rejection of visitor requests'],
+    ['requests:approve_security_officer', 'Workflow', 'White Hall Security final approval after CMC Security approval'],
     ['gate:checkin', 'Gate', 'Perform CNIC verification, photo/signature capture, and check-in'],
     ['gate:checkout', 'Gate', 'Record visitor & vehicle exit check-out'],
     ['gate:print_pass', 'Gate', 'Generate and print QR/Barcode visitor gate passes'],

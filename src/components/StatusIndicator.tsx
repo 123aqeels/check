@@ -77,10 +77,15 @@ export const StatusIndicator: React.FC<StatusIndicatorProps> = ({
 
   const { cls, Icon } = styles[status] || styles.Submitted;
 
+  const displayStatusMap: Partial<Record<WorkflowStatus, string>> = {
+    'Site Manager Approved': 'CMC Security Approved',
+    'Security Officer Approved': 'White Hall Security Approved',
+  };
+
   const displayText =
     status === 'Rejected' && rejectedByName
       ? `Rejected by ${rejectedByName}${rejectedByRole ? ` (${rejectedByRole})` : ''}`
-      : status;
+      : displayStatusMap[status] || status;
 
   return (
     <span

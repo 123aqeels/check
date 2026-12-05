@@ -8,7 +8,6 @@ const SYNC_STORAGE_KEY = 'hub_plant_serverless_sync_v1';
 
 let inMemorySessionToken: string | null = null;
 let inMemorySyncSnapshot: ServerlessSyncSnapshot | null = loadStoredSnapshot();
-let restoreInFlight: Promise<void> | null = null;
 
 function loadStoredSnapshot(): ServerlessSyncSnapshot | null {
   try {
@@ -45,25 +44,30 @@ function saveSyncSnapshot(next: ServerlessSyncSnapshot): void {
   }
 }
 
-async function restoreSnapshotOnServer(snapshot: string): Promise<void> {
-  if (restoreInFlight) {
-    return restoreInFlight;
+function clearSyncSnapshot(): void {
+  inMemorySyncSnapshot = null;
+  try {
+    window.localStorage.removeItem(SYNC_STORAGE_KEY);
+  } catch {
+    // ignore storage error
   }
-  restoreInFlight = (async () => {
-    try {
-      await window.fetch('/api/sync/restore', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ snapshot }),
-        credentials: 'include',
-      });
-    } catch {
-      // ignore network failure
-    } finally {
-      restoreInFlight = null;
+}
+
+function extractApiPath(input: RequestInfo | URL): string | null {
+  try {
+    if (typeof input === 'string') {
+      if (input.startsWith('/api/')) return input;
+      const u = new URL(input, window.location.origin);
+      return u.pathname.startsWith('/api/') ? `${u.pathname}${u.search}` : null;
     }
-  })();
-  return restoreInFlight;
+    if (input instanceof URL) {
+      return input.pathname.startsWith('/api/') ? `${input.pathname}${input.search}` : null;
+    }
+    const u = new URL(input.url, window.location.origin);
+    return u.pathname.startsWith('/api/') ? `${u.pathname}${u.search}` : null;
+  } catch {
+    return null;
+  }
 }
 
 function isServerStale(res: Response, local: ServerlessSyncSnapshot): boolean {
@@ -98,40 +102,64 @@ export async function apiFetch(input: RequestInfo | URL, init?: RequestInit): Pr
 
   let bodyToSend = init?.body;
   const syncSnap = inMemorySyncSnapshot;
-  if (
-    syncSnap?.snapshot &&
-    ['POST', 'PUT', 'PATCH', 'DELETE'].includes(method) &&
-    typeof bodyToSend === 'string' &&
-    bodyToSend.trim().startsWith('{')
-  ) {
-    try {
-      const parsed = JSON.parse(bodyToSend) as Record<string, unknown>;
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-        parsed._syncSnapshot = syncSnap.snapshot;
-        bodyToSend = JSON.stringify(parsed);
+  const isMutation = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(method);
+  if (syncSnap?.snapshot && isMutation) {
+    if (typeof bodyToSend === 'string' && bodyToSend.trim().startsWith('{')) {
+      try {
+        const parsed = JSON.parse(bodyToSend) as Record<string, unknown>;
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          parsed._syncSnapshot = syncSnap.snapshot;
+          bodyToSend = JSON.stringify(parsed);
+        }
+      } catch {
+        // keep original body if not valid JSON
       }
-    } catch {
-      // keep original body if not valid JSON
+    } else if (bodyToSend === undefined || bodyToSend === null) {
+      if (!headers.has('Content-Type')) {
+        headers.set('Content-Type', 'application/json');
+      }
+      bodyToSend = JSON.stringify({ _syncSnapshot: syncSnap.snapshot });
     }
   }
 
-  const doFetch = () =>
-    window.fetch(input, {
-      ...init,
-      headers,
-      body: bodyToSend,
+  let response = await window.fetch(input, {
+    ...init,
+    headers,
+    body: bodyToSend,
+    credentials: init?.credentials ?? 'include',
+  });
+
+  // If a GET/HEAD request landed on a cold/stale serverless instance, atomically restore & execute in one container invocation
+  const isReadMethod = method === 'GET' || method === 'HEAD';
+  const apiPath = extractApiPath(input);
+  if (
+    isReadMethod &&
+    syncSnap?.snapshot &&
+    apiPath &&
+    !apiPath.startsWith('/api/sync/') &&
+    isServerStale(response, syncSnap)
+  ) {
+    const proxyHeaders = new Headers();
+    const authHeader = headers.get('Authorization');
+    if (authHeader) proxyHeaders.set('Authorization', authHeader);
+    proxyHeaders.set('Content-Type', 'application/json');
+
+    const proxyRes = await window.fetch('/api/sync/proxy', {
+      method: 'POST',
+      headers: proxyHeaders,
+      body: JSON.stringify({
+        snapshot: syncSnap.snapshot,
+        method,
+        path: apiPath,
+      }),
       credentials: init?.credentials ?? 'include',
     });
 
-  let response = await doFetch();
-
-  // If a GET/HEAD request landed on a cold/stale serverless instance, restore encrypted state and retry
-  const isReadMethod = method === 'GET' || method === 'HEAD';
-  let attempts = 0;
-  while (isReadMethod && syncSnap?.snapshot && isServerStale(response, syncSnap) && attempts < 3) {
-    attempts++;
-    await restoreSnapshotOnServer(syncSnap.snapshot);
-    response = await doFetch();
+    if (proxyRes.headers.get('X-Hub-Sync-Invalid') === '1') {
+      clearSyncSnapshot();
+    } else {
+      response = proxyRes;
+    }
   }
 
   if (response.ok && (response.headers.get('content-type') || '').includes('application/json')) {

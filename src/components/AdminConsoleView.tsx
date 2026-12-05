@@ -85,11 +85,26 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({ outbox, curr
   } | null>(null);
   const [confirmDeleteUser, setConfirmDeleteUser] = useState<User | null>(null);
   const [deletingUserId, setDeletingUserId] = useState<number | null>(null);
+  const [creatingUser, setCreatingUser] = useState(false);
+  const [refreshingList, setRefreshingList] = useState(false);
+  const [recentUserId, setRecentUserId] = useState<number | null>(null);
 
-  const loadAll = async () => {
+  const loadAll = async (ensureUser?: User) => {
+    setRefreshingList(true);
     try {
       const uRes = await apiFetch('/api/users');
-      if (uRes.ok) setUsers((await uRes.json()).users);
+      if (uRes.ok) {
+        const fetched = ((await uRes.json()).users || []) as User[];
+        if (ensureUser && !fetched.some((item) => item.id === ensureUser.id)) {
+          setUsers([...fetched, ensureUser]);
+        } else {
+          setUsers(fetched);
+        }
+      } else if (ensureUser) {
+        setUsers((prev) =>
+          prev.some((item) => item.id === ensureUser.id) ? prev : [...prev, ensureUser]
+        );
+      }
 
       const rRes = await apiFetch('/api/roles');
       if (rRes.ok) {
@@ -114,6 +129,8 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({ outbox, curr
       if (bRes.ok) setBackups((await bRes.json()).backups);
     } catch {
       // ignore offline
+    } finally {
+      setRefreshingList(false);
     }
   };
 
@@ -172,51 +189,61 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({ outbox, curr
 
   const handleCreateUser = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (creatingUser) return;
     setErr(null);
     setMsg(null);
-    const res = await apiFetch('/api/users', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        employee_id: newUser.employee_id,
-        username: newUser.username,
-        full_name: newUser.full_name,
-        email: newUser.email,
-        department: newUser.department,
-        phone: newUser.phone,
-        role_codes: newUser.role_codes,
-        can_approve: newUser.role_codes.includes('SECURITY_ADMIN') ? false : newUser.can_approve,
-        password: newUser.password,
-      }),
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      setErr(data.error || 'Failed to register account.');
-      return;
-    }
-    if (data.user) {
-      setUsers((prev) => {
-        const exists = prev.some((item) => item.id === data.user.id);
-        return exists
-          ? prev.map((item) => (item.id === data.user.id ? data.user : item))
-          : [...prev, data.user];
+    setCreatingUser(true);
+    try {
+      const res = await apiFetch('/api/users', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          employee_id: newUser.employee_id,
+          username: newUser.username,
+          full_name: newUser.full_name,
+          email: newUser.email,
+          department: newUser.department,
+          phone: newUser.phone,
+          role_codes: newUser.role_codes,
+          can_approve: newUser.role_codes.includes('SECURITY_ADMIN') ? false : newUser.can_approve,
+          password: newUser.password,
+        }),
       });
+      const data = await res.json();
+      if (!res.ok) {
+        setErr(data.error || 'Failed to register account.');
+        return;
+      }
+      const createdUser = data.user as User | undefined;
+      if (createdUser) {
+        setUsers((prev) => {
+          const exists = prev.some((item) => item.id === createdUser.id);
+          return exists
+            ? prev.map((item) => (item.id === createdUser.id ? createdUser : item))
+            : [...prev, createdUser];
+        });
+        setRecentUserId(createdUser.id);
+      }
+      setMsg(
+        `Registered ${data.role_name || selectedRoleLabel} account "@${data.username || newUser.username}" and added to Registered Users.`
+      );
+      setNewUser({
+        employee_id: '',
+        username: '',
+        full_name: '',
+        email: '',
+        department: '',
+        phone: '',
+        role_codes: ['DEPT_REQUESTOR', 'HOST_EMPLOYEE'],
+        can_approve: true,
+        password: '',
+      });
+      void loadAll(createdUser);
+    } catch {
+      setErr('Unable to reach server while registering account.');
+    } finally {
+      setCreatingUser(false);
     }
-    setMsg(
-      `Registered ${data.role_name || selectedRoleLabel} account "@${data.username || newUser.username}" and saved to Excel database.`
-    );
-    setNewUser({
-      employee_id: '',
-      username: '',
-      full_name: '',
-      email: '',
-      department: '',
-      phone: '',
-      role_codes: ['DEPT_REQUESTOR', 'HOST_EMPLOYEE'],
-      can_approve: true,
-      password: '',
-    });
-    void loadAll();
   };
 
   const handleSaveEditUser = async (e: React.FormEvent) => {
@@ -676,10 +703,11 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({ outbox, curr
 
               <button
                 type="submit"
-                className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 dark:bg-amber-600 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800 dark:hover:bg-amber-500 cursor-pointer"
+                disabled={creatingUser}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 dark:bg-amber-600 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800 dark:hover:bg-amber-500 disabled:opacity-60 cursor-pointer"
               >
                 <UserPlus className="w-3.5 h-3.5" />
-                Register {selectedRoleLabel} Account
+                {creatingUser ? 'Registering Account...' : `Register ${selectedRoleLabel} Account`}
               </button>
             </div>
           </form>
@@ -826,11 +854,12 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({ outbox, curr
               </h3>
               <button
                 type="button"
+                disabled={refreshingList}
                 onClick={() => void loadAll()}
-                className="inline-flex items-center gap-1 rounded-md border border-slate-300 dark:border-slate-700 px-2.5 py-1 text-[11px] font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                className="inline-flex items-center gap-1 rounded-md border border-slate-300 dark:border-slate-700 px-2.5 py-1 text-[11px] font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-60 cursor-pointer"
               >
-                <RefreshCw className="w-3 h-3" />
-                Refresh List
+                <RefreshCw className={`w-3 h-3 ${refreshingList ? 'animate-spin' : ''}`} />
+                {refreshingList ? 'Refreshing...' : 'Refresh List'}
               </button>
             </div>
             <div className="overflow-x-auto">
@@ -852,11 +881,22 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({ outbox, curr
                     const isSelf = u.id === currentUser.id;
                     const isApproverRole = u.role_code === 'SITE_MANAGER' || u.role_code === 'SECURITY_OFFICER';
                     const canApproveEnabled = u.can_approve !== 0;
+                    const isRecentlyAdded = recentUserId === u.id;
 
                     return (
-                      <tr key={u.id}>
+                      <tr
+                        key={u.id}
+                        className={isRecentlyAdded ? 'bg-emerald-50/70 dark:bg-emerald-950/25' : undefined}
+                      >
                         <td className="py-2.5 px-4">
-                          <div className="font-semibold text-slate-900 dark:text-white">{u.full_name}</div>
+                          <div className="font-semibold text-slate-900 dark:text-white flex items-center gap-2">
+                            <span>{u.full_name}</span>
+                            {isRecentlyAdded && (
+                              <span className="rounded bg-emerald-600 px-1.5 py-0.5 text-[10px] font-bold uppercase text-white">
+                                New
+                              </span>
+                            )}
+                          </div>
                           <div className="font-mono text-slate-500">
                             @{u.username} · {u.email}
                           </div>
